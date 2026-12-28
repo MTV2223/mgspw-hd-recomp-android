@@ -1,1 +1,91 @@
-# mgspw-hd-recomp-android
+# MGS Peace Walker HD Recomp for Android
+
+Metal Gear Solid: Peace Walker from the Xbox 360 HD Collection, recompiled to run natively on Android. Not
+an emulator: the game's program is translated to ARM code ahead of time, with the
+[ReXGlue](https://github.com/rexglue/rexglue-sdk) recompiler. **Early test version.**
+
+**[Download the app](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)** ·
+**[Report a bug](https://github.com/MTV2223/mgspw-hd-recomp-android/issues/new/choose)**
+
+| Game | Status |
+| --- | --- |
+| [Metal Gear Solid 2: Sons of Liberty](https://github.com/MTV2223/mgs2-hd-recomp-android) | Early test version |
+| [Metal Gear Solid 3: Snake Eater](https://github.com/MTV2223/mgs3-hd-recomp-android) | Early test version |
+| Metal Gear Solid: Peace Walker | Early test version, here |
+
+**The app has no game files and no game code.** It reads your own disc and builds the game on your device,
+once. It is a fan project, not made or supported by Konami. Please do not ask for or share disc images.
+
+## What to expect
+
+- Tested on one device so far: Retroid Pocket 6 (Snapdragon 8 Gen 2), at 720p. The shooting range and the first
+  mission run at 60 FPS. The beach at the start, with a crowd of soldiers, can dip below that. The rest of the
+  game is not tested yet. That is where you come in.
+- Single player only. Online co-op and versus are not supported.
+- Needs Android 13 or newer, 64 bit. Snapdragon with an Adreno 6xx or 7xx GPU is recommended, because
+  the app includes the Turnip driver by Mr_Purple_666 for it. Other GPUs are untested.
+- Needs a gamepad, built in or connected.
+
+## What you need
+
+- Your own dump of **MGS HD Collection disc 2** for Xbox 360, as an ISO. It must be the version with
+  title 4B4E083C, version 0.0.0.9. The app checks this first. MGS2 and MGS3 are on disc 1, which does not work here.
+- About 0.7 GB of free space on the device while the game is built, besides the ISO.
+
+## Install and play
+
+1. Download `MGSPW-HD-Recomp-App-v0.4.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
+   and install it.
+2. Copy your ISO to the device. Open the app and tap **Choose your disc**.
+3. Tap **Build the game** and wait until it says **Play**. This happens once. It keeps all cores busy for some
+   minutes, so the device gets warm.
+4. In the game, **Back** opens the quick menu, with the settings below and Quit.
+
+Keep the ISO on the device, the game reads its data from there. `python tools/trim_disc.py mgspw disc2.iso
+"Peace Walker only.iso"` makes a smaller copy on your PC without the empty space of the disc. The original is not
+changed. Keep it.
+
+**Gyro aiming:** press **Back** in the game and turn on **Gyro aiming**. Move the device while you aim, also together
+with the stick. **Gyro sensitivity** goes from 50% to 300%. It is off at first.
+
+**D-pad stealth walk:** also in the quick menu, off at first. The D-pad then moves Snake at the slow, quiet walk, as in
+MGS3. It keeps its own functions in menus, with LB or RB held to choose items, and with LT held to aim and zoom. For
+the action on up and crouching on down use the face buttons.
+
+**Updating:** install the new version over the old one. Your saves and the built game stay, and most updates take
+only seconds.
+
+## Report a bug
+
+1. In the app, leave **Test log** on Basic and play until it happens.
+2. Go back to the start screen and choose **Share logs**. The ZIP is also saved in Download. It has your
+   device model, Android version, driver, the name of your disc file and performance numbers.
+3. Open an issue here with the ZIP, where in the game it happened, and a picture or video if you can.
+
+If the game looks wrong, also try with **Fast graphics** off and tell us whether that changes it.
+
+## Known problems
+
+- Dips below 60 FPS where many soldiers are in view, as on the beach at the start.
+- The movies have not been checked on a device yet. Please tell us if one is black or silent.
+- 720p only for now.
+
+## More native ports
+
+Looking for more games that run natively on Android handhelds? See [Recompa](https://recompa.app/), a free and
+open source launcher and catalog of ports. This project is not in its catalog yet.
+
+## Credits
+
+[ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) by Tom Clay, built on the work of the
+[Xenia](https://xenia.jp) project. Turnip is part of [Mesa](https://mesa3d.org), built by Mr_Purple_666.
+[libadrenotools](https://github.com/bylaws/libadrenotools) by Billy Laws. The MetalGearSolidHDiOS project
+documented several of the game's problems. All licenses: `common/android/assets/licenses.txt`.
+
+The compiler in the app is the Clang of [Zig](https://ziglang.org), unchanged.
+
+## The source
+
+`mgspw/` has the fixes for this game, `common/` the app and what all the games share, `tools/app/` the scripts that
+pack the app. The SDK is ReXGlue 0.16.0 with the changes in `patches/`: apply them to the v0.16.0 source, the sdl3 one
+in `thirdparty/sdl3`.

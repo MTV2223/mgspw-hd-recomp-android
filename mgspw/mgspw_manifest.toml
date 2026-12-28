@@ -1,0 +1,15 @@
+# Peace Walker (disc 2: title 4B4E083C, version 0.0.0.9). It has no fibers.
+[project]
+sdk_version = "0.16.0"
+name = "mgspw"
+game_root = "../input/disc2"
+hook_sources = ["src"]
+
+[entrypoint]
+file_path = "../input/disc2/default.xex"
+out_directory_path = "generated/mgspw"
+setjmp_address = 0x831BDFE0
+longjmp_address = 0x831BDCC0
+
+[entrypoint.vector_math]
+vexptefp = "exact"

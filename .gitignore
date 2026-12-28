@@ -1,0 +1,8 @@
+*.apk
+*.iso
+*.xex
+*.keystore
+input/
+generated/
+out/
+mgs-hd-programs/

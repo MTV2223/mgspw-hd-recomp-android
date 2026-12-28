@@ -1,0 +1,39 @@
+name: Bug report
+description: Something looks, sounds or plays wrong, or the game closes by itself
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please never attach disc images, APKs or other game files.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of problem is it?
+      options: [The game closes or freezes, Slow or uneven speed, Wrong picture, Wrong or missing sound, Controls, The app or its menus, Building the game]
+    validations: {required: true}
+  - type: input
+    id: device
+    attributes:
+      label: Device and app version
+      placeholder: Retroid Pocket 6, Android 13, v0.4
+    validations: {required: true}
+  - type: input
+    id: place
+    attributes:
+      label: Where in the game?
+      placeholder: Mission 1, Playa del Alba, by the fence
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and can you make it happen again?
+    validations: {required: true}
+  - type: dropdown
+    id: fast
+    attributes:
+      label: Is it the same with Fast graphics off?
+      options: [Not tried, "Yes, the same", "No, it only happens with it on"]
+  - type: textarea
+    id: files
+    attributes:
+      label: Logs, picture or video
+      description: Choose Share logs in the app and drop the ZIP here. If the build failed, drop build.log.

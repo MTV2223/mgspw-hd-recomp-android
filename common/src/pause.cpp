@@ -1,0 +1,66 @@
+#include "pause.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+
+#include "perf.h"
+
+namespace game_pause {
+namespace {
+std::atomic<bool> g_paused{false};
+std::mutex g_lock;
+std::condition_variable g_changed;
+}  // namespace
+
+void Set(bool paused) {
+  {
+    std::lock_guard guard(g_lock);
+    g_paused = paused;
+  }
+  g_changed.notify_all();
+}
+
+void Wait() {
+  if (!g_paused.load(std::memory_order_relaxed)) {
+    return;
+  }
+  std::unique_lock lock(g_lock);
+  g_changed.wait(lock, [] { return !g_paused; });
+}
+
+}  // namespace game_pause
+
+#if REX_PLATFORM_ANDROID
+#include <jni.h>
+
+extern "C" JNIEXPORT void JNICALL Java_com_mgshd_recomp_GameActivity_nativeSetPaused(
+    JNIEnv*, jclass, jboolean paused) {
+  game_pause::Set(paused);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_mgshd_recomp_GameActivity_nativeShowFps(
+    JNIEnv*, jclass, jboolean show) {
+  perf::ShowFps(show);
+}
+#endif
+
+#ifdef MGS2_AUDIO_DUMP  // test build: paused while the file in MGS2_PAUSE_FILE exists
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <thread>
+
+static const bool g_watching = [] {
+  if (const char* path = std::getenv("MGS2_PAUSE_FILE")) {
+    std::thread([path] {
+      for (bool paused = false;; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
+        std::error_code ignored;
+        if (const bool wanted = std::filesystem::exists(path, ignored); wanted != paused) {
+          game_pause::Set(paused = wanted);
+        }
+      }
+    }).detach();
+  }
+  return true;
+}();
+#endif

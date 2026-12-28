@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Launcher" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/abyss</item>
+        <item name="android:colorAccent">@color/signal</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:alertDialogTheme">@style/LauncherDialog</item>
+    </style>
+    <style name="LauncherDialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/signal</item>
+        <item name="android:colorBackground">@color/hull</item>
+        <item name="android:colorBackgroundFloating">@color/hull</item>
+    </style>
+</resources>

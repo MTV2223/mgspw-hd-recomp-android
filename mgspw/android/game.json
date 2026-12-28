@@ -1,0 +1,9 @@
+{
+  "id": "mgspw", "title": "Peace Walker", "background": "terrain", "disc_number": 2,
+  "gyro": true, "stealth_pad": true,
+  "disc": "Supported: MGS HD Collection disc 2, title 4B4E083C, version 0.0.0.9.",
+  "programs": [
+    {"name": "mgspw", "file": "default.xex", "sha256": "b6b0b5ebad34ce96ca967b3426d9388aa926bd9c833c93cfdc03160c2729cf2f"}
+  ],
+  "colors": ["0E0D08", "1F1C0F", "3A3416", "5A4F22", "E8C33A", "C2B98F", "F6F0DA"]
+}

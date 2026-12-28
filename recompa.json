@@ -1,0 +1,29 @@
+{
+  "$schema": "https://recompa.app/schema/recompa.json",
+  "format": 1,
+  "name": "MGS PW HD Recomp",
+  "game": "Metal Gear Solid: Peace Walker",
+  "original_platform": "xbox360",
+  "type": "recomp",
+  "upstream": "https://github.com/MTV2223/mgspw-hd-recomp-android",
+  "description": "Native recompilation of Metal Gear Solid: Peace Walker from the Xbox 360 HD Collection. Builds the game once on the device from your own disc 2 image. Early test version, needs a gamepad.",
+  "genres": [
+    "action",
+    "adventure"
+  ],
+  "dual_screen": false,
+  "asset_pattern": "^MGSPW-HD-Recomp-App-.*\\.apk$",
+  "assets": [
+    {
+      "id": "disc2",
+      "label": "MGS HD Collection disc 2 (Xbox 360, ISO)",
+      "accepted": [],
+      "zip_ok": false,
+      "manual": true,
+      "delivery": {
+        "mode": "in_app_picker"
+      },
+      "instructions_md": "Open the app, tap **Choose your disc** and pick your own ISO of MGS HD Collection disc 2 (title 4B4E083C, version 0.0.0.9). Then tap **Build the game**. This happens once and needs about 0.7 GB of free space while it runs."
+    }
+  ]
+}
