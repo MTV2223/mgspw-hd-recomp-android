@@ -24,7 +24,7 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 - Single player only. Online co-op and versus are not supported.
 - Needs Android 13 or newer, 64 bit. Snapdragon with an Adreno 6xx or 7xx GPU is recommended, because
   the app includes the Turnip driver by Mr_Purple_666 for it. Other GPUs are untested.
-- Needs a gamepad, built in or connected.
+- Best with a gamepad, built in or connected. Without one, touch controls show on the screen.
 
 ## What you need
 
@@ -34,16 +34,23 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 
 ## Install and play
 
-1. Download `MGSPW-HD-Recomp-App-v0.4.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
+1. Download `MGSPW-HD-Recomp-App-v0.5.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
    and install it.
 2. Copy your ISO to the device. Open the app and tap **Choose your disc**.
 3. Tap **Build the game** and wait until it says **Play**. This happens once. It keeps all cores busy for some
    minutes, so the device gets warm.
 4. In the game, **Back** opens the quick menu, with the settings below and Quit.
 
-Keep the ISO on the device, the game reads its data from there. `python tools/trim_disc.py mgspw disc2.iso
-"Peace Walker only.iso"` makes a copy of about 4.3 GB on your PC, instead of 8.7 GB. The original is not
-changed. Keep it.
+Keep the ISO on the device, the game reads its data from there.
+
+**Free up space:** this row on the start screen trims your disc image. It makes a copy of about 4.3 GB that has only this
+game, instead of 8.7 GB. It needs that much free space while it copies. When the copy is checked, the game uses it, and
+you can delete the full image from the device. The game does not have to be built again. On a PC,
+`python tools/trim_disc.py mgspw disc2.iso "Peace Walker only.iso"` does the same.
+
+**Touch controls:** an Xbox gamepad on the screen. It shows by itself when no gamepad is connected. Set it to **Always**
+or **Off** on the start screen or in the quick menu. The left stick starts where your thumb lands on the left half, the
+right stick on the right half. **MENU** opens the quick menu. Touch controls work together with gyro aiming.
 
 **Gyro aiming:** press **Back** in the game and turn on **Gyro aiming**. Move the device while you aim, also together
 with the stick. **Gyro sensitivity** goes from 50% to 300%. It is off at first.

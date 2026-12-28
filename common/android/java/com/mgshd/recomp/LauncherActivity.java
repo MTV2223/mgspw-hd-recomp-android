@@ -2,26 +2,37 @@ package com.mgshd.recomp;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.UriPermission;
 import android.database.Cursor;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.text.SpannableStringBuilder;
+import android.text.style.BulletSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Toast;
 
+import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Start screen: play, disc image, GPU driver, resolution and logs. Works with a gamepad. */
 public class LauncherActivity extends Activity {
-  private static final int PICK_DISC = 1, PICK_DRIVER = 2;
+  private static final int PICK_DISC = 1, PICK_DRIVER = 2, SAVE_COPY = 3;
 
   private LauncherView view;
-  private LauncherView.Row disc, driver, fast, fps, record;
+  /** Whether the question about the full disc image is on the screen. */
+  private boolean asking;
+  private LauncherView.Row disc, trim, touch, driver, fast, fps, record;
 
   @Override
   protected void onCreate(Bundle state) {
@@ -30,7 +41,13 @@ public class LauncherActivity extends Activity {
     getWindow().setDecorFitsSystemWindows(false);
     view = new LauncherView(this, Game.of(this).title, Game.of(this).background(this));
     view.play.setOnClickListener(play -> play());
+    view.addFold("What's new", "Version " + Logs.version(this), news(Game.of(this)));
     disc = view.addRow("Game disc", () -> pick(PICK_DISC, "*/*"));
+    trim = view.addRow("Free up space", this::offerTrim);
+    touch = view.addRow("Touch controls", () -> {
+      TouchChoice.next(this);
+      refresh();
+    });
     driver = view.addRow("Graphics driver", this::chooseDriver);
     fps = view.addRow("Frame rate counter", () -> toggle(Options.FPS, Options.fps(this)));
     fast = view.addRow("Fast graphics", () -> toggle(Options.FAST, Options.fastGraphics(this)));
@@ -40,6 +57,12 @@ public class LauncherActivity extends Activity {
           .commit();
       refresh();
     });
+    view.addHeading("Other HD Collection games");
+    for (String[] project : Game.PROJECTS) {
+      if (!project[0].equals(Game.of(this).id)) {
+        view.addRow(project[1], () -> open(project[2])).set("Get it on GitHub");
+      }
+    }
     view.addFooter(new String[] {"Share logs", "About and licenses"},
         new Runnable[] {this::exportLogs, this::about});
     view.version.setText("Version " + Logs.version(this));
@@ -48,9 +71,43 @@ public class LauncherActivity extends Activity {
     refresh();
   }
 
+  /** What each version changed, as one text. */
+  static CharSequence news(Game game) {
+    SpannableStringBuilder text = new SpannableStringBuilder();
+    for (Game.Release release : game.releases) {
+      if (text.length() > 0) {
+        text.append("\n\n");
+      }
+      int start = text.length();
+      text.append("Version ").append(release.version);
+      text.setSpan(new ForegroundColorSpan(Look.FOAM), start, text.length(), 0);
+      text.setSpan(new StyleSpan(Typeface.BOLD), start, text.length(), 0);
+      for (String change : release.changes) {
+        text.append("\n");
+        start = text.length();
+        text.append(change);
+        text.setSpan(new BulletSpan(16, Look.SIGNAL), start, text.length(), 0);
+      }
+    }
+    return text;
+  }
+
+  private void open(String page) {
+    try {
+      startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
+    } catch (ActivityNotFoundException e) {
+      toast("There is no browser to open " + page);
+    }
+  }
+
   /** Plays, or first builds the game from the disc. */
   private void play() {
-    if (BuildService.STATE.building) {
+    if (BuildService.STATE.building && BuildService.STATE.trim) {
+      new AlertDialog.Builder(this).setTitle("Stop copying?")
+          .setMessage("The unfinished copy is deleted. The full image stays as it is.")
+          .setPositiveButton("Keep copying", null)
+          .setNegativeButton("Stop", (d, which) -> BuildService.cancel()).show();
+    } else if (BuildService.STATE.building) {
       new AlertDialog.Builder(this).setTitle("Stop building?")
           .setMessage("The finished parts are kept, and the next build continues from there.")
           .setPositiveButton("Keep building", null)
@@ -69,6 +126,11 @@ public class LauncherActivity extends Activity {
   protected void onStart() {
     super.onStart();
     BuildService.onChange = this::refresh;
+    String partial = Options.of(this).getString(Options.PARTIAL, "");
+    if (!partial.isEmpty() && !BuildService.STATE.building) {  // the app was closed while it copied
+      BuildService.delete(this, Uri.parse(partial));
+      Options.of(this).edit().remove(Options.PARTIAL).commit();
+    }
     if (BuildService.isUpdate(this) && !BuildService.STATE.building
         && BuildService.STATE.error == null) {
       startForegroundService(new Intent(this, BuildService.class));
@@ -92,6 +154,141 @@ public class LauncherActivity extends Activity {
     }
   }
 
+  /** Offers a copy of the disc image that has only this game. */
+  private void offerTrim() {
+    String uri = Options.of(this).getString(Options.DISC, "");
+    if (uri.isEmpty()) {
+      pick(PICK_DISC, "*/*");
+      return;
+    }
+    if (BuildService.STATE.building) {
+      toast("Wait until this is finished.");
+      return;
+    }
+    Game game = Game.of(this);
+    new Thread(() -> {
+      String problem = null;
+      long full = 0, small = 0;
+      try (ParcelFileDescriptor file = getContentResolver().openFileDescriptor(Uri.parse(uri), "r");
+          FileInputStream image = new FileInputStream(file.getFileDescriptor())) {
+        full = image.getChannel().size();
+        small = new DiscTrimmer(image.getChannel(), game.trim).size();
+      } catch (GameBuilder.BuildException e) {
+        problem = e.getMessage();
+      } catch (Exception e) {
+        problem = "The disc image can't be read. Choose it again.";
+      }
+      String error = problem;
+      long from = full, to = small;
+      runOnUiThread(() -> {
+        if (isFinishing() || isDestroyed()) {
+          return;
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Free up space: trim the disc image");
+        if (error != null) {
+          dialog.setMessage(error).setPositiveButton("Close", null).show();
+        } else if (from - to < 200 << 20) {
+          dialog.setMessage("This image is already small. It has only what the game needs.")
+              .setPositiveButton("Close", null).show();
+        } else {
+          dialog.setMessage(trimText(game, from, to))
+              .setPositiveButton("Trim it", (d, which) -> {
+                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                save.addCategory(Intent.CATEGORY_OPENABLE);
+                save.setType("application/octet-stream");
+                save.putExtra(Intent.EXTRA_TITLE, game.title + " only.iso");
+                startActivityForResult(save, SAVE_COPY);
+              })
+              .setNegativeButton("Cancel", null).show();
+        }
+      });
+    }, "Plan").start();
+  }
+
+  /** What the player should know before trimming. */
+  static String trimText(Game game, long full, long small) {
+    String sizes = "The new image takes " + BuildService.gigabytes(small) + " instead of "
+        + BuildService.gigabytes(full) + ". That much has to be free while it is made. You do not have"
+        + " to build the game again.\n\n";
+    if (game.discNeighbor.isEmpty()) {
+      return "Trimming takes the empty space out of your disc image. The game still works as normal, with"
+          + " everything in it.\n\n" + sizes + "Keep your ISO, even after trimming: the game reads its data"
+          + " from it while you play. Keep the full original somewhere safe too, such as on a PC.";
+    }
+    return "Only do this if you want " + game.title + " and not " + game.discNeighbor + ". Both are on this"
+        + " disc image, and the trimmed one has only " + game.title + ".\n\n" + sizes
+        + "Keep the trimmed ISO: the game reads its data from it while you play. If you want both games, keep"
+        + " the full image, or trim it in each app before you delete it.";
+  }
+
+  /** After a copy: tells why it failed, or asks about the full image. */
+  private void finishTrim() {
+    BuildService.State state = BuildService.STATE;
+    if (state.building || asking) {
+      return;
+    }
+    if (state.trimError != null) {
+      String error = state.trimError;
+      state.trimError = null;
+      if (!error.isEmpty()) {  // empty: the player stopped it
+        new AlertDialog.Builder(this).setTitle("Not trimmed").setMessage(error)
+            .setPositiveButton("Close", null).show();
+      }
+      return;
+    }
+    String old = Options.of(this).getString(Options.OLD_DISC, "");
+    if (old.isEmpty() || old.equals(Options.of(this).getString(Options.DISC, ""))) {
+      return;
+    }
+    asking = true;
+    Uri uri = Uri.parse(old);
+    String name = nameOf(uri), other = Game.of(this).discNeighbor;
+    if (!mayDelete(uri)) {  // chosen in an older version, or Android gave no right to
+      new AlertDialog.Builder(this).setTitle("The trimmed image is ready").setCancelable(false)
+          .setMessage("It is complete and checked, and the game uses it now.\n\nTo free the space, delete "
+              + name + " in your file manager."
+              + (other.isEmpty() ? "" : " " + other + " still needs it, unless you trimmed it in that app too."))
+          .setPositiveButton("OK", (d, which) -> forget(uri)).show();
+      return;
+    }
+    new AlertDialog.Builder(this).setTitle("Delete the full image?").setCancelable(false)
+        .setMessage("The trimmed image is complete and checked, and the game uses it now.\n\n" + name
+            + " is not needed for " + Game.of(this).title + " any more."
+            + (other.isEmpty() ? "" : " " + other + " still needs it, unless you trimmed it in that app too."))
+        .setPositiveButton("Keep it", (d, which) -> forget(uri))
+        .setNegativeButton("Delete it", (d, which) -> {
+          if (BuildService.delete(this, uri)) {
+            toast("Deleted " + name);
+          } else {
+            new AlertDialog.Builder(this).setTitle("Not deleted")
+                .setMessage("Android did not let the app delete it. You can delete " + name
+                    + " in your file manager.").setPositiveButton("Close", null).show();
+          }
+          forget(uri);
+        }).show();
+  }
+
+  private boolean mayDelete(Uri uri) {
+    for (UriPermission permission : getContentResolver().getPersistedUriPermissions()) {
+      if (permission.getUri().equals(uri) && permission.isWritePermission()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void forget(Uri old) {
+    asking = false;
+    Options.of(this).edit().remove(Options.OLD_DISC).commit();
+    try {
+      getContentResolver().releasePersistableUriPermission(old,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+    } catch (SecurityException ignored) {
+      // Deleted.
+    }
+    refresh();
+  }
+
   private void toggle(String key, boolean value) {
     Options.of(this).edit().putBoolean(key, !value).commit();
     refresh();
@@ -100,12 +297,16 @@ public class LauncherActivity extends Activity {
   private void refresh() {
     String uri = Options.of(this).getString(Options.DISC, "");
     disc.set(uri.isEmpty() ? "Choose your disc " + Game.of(this).disc + " image" : nameOf(Uri.parse(uri)));
+    long size = uri.isEmpty() ? 0 : sizeOf(Uri.parse(uri));
+    trim.set("Trim disc image" + (size == 0 ? "" : ", " + BuildService.gigabytes(size)));
+    touch.set(TouchChoice.name(this));
     Drivers.Driver chosen = Drivers.selected(this);
     driver.set(chosen == null ? "This device's own" : label(chosen));
     fast.set(Options.fastGraphics(this) ? "On" : "Off, for troubleshooting");
     fps.set(Options.fps(this) ? "On" : "Off");
     record.set(Options.RECORD_NAMES[Options.record(this)]);
     refreshPlay(uri.isEmpty());
+    finishTrim();
   }
 
   private void refreshPlay(boolean noDisc) {
@@ -117,16 +318,12 @@ public class LauncherActivity extends Activity {
     }
     boolean updating = state.building ? state.update
         : state.error == null && BuildService.isUpdate(this);
-    if (updating) {
+    if (state.building && state.trim) {
+      view.setPlay("Copying " + (int) (state.done * 100) + "%", state.step + timeLeft(state), state.done);
+    } else if (updating) {
       view.setPlay("Updating", "Finishing the update. This takes some seconds.", state.done);
     } else if (state.building) {
-      long passed = System.currentTimeMillis() - state.began;
-      String left = "";
-      if (state.done > 0.15f) {
-        long minutes = (long) Math.ceil(passed * (1 - state.done) / state.done / 60000);
-        left = ", about " + minutes + (minutes == 1 ? " minute left" : " minutes left");
-      }
-      view.setPlay("Building " + (int) (state.done * 100) + "%", state.step + left, state.done);
+      view.setPlay("Building " + (int) (state.done * 100) + "%", state.step + timeLeft(state), state.done);
     } else if (BuildService.isReady(this)) {
       view.setPlay("Play", null, 1);
     } else if (state.error != null) {
@@ -139,6 +336,15 @@ public class LauncherActivity extends Activity {
       view.setPlay("Build the game",
           "Happens once and takes some minutes. Plug in the charger if the battery is low.", 1);
     }
+  }
+
+  private static String timeLeft(BuildService.State state) {
+    if (state.done <= 0.15f) {
+      return "";
+    }
+    long passed = System.currentTimeMillis() - state.began;
+    long minutes = (long) Math.ceil(passed * (1 - state.done) / state.done / 60000);
+    return ", about " + minutes + (minutes == 1 ? " minute left" : " minutes left");
   }
 
   private static String label(Drivers.Driver driver) {
@@ -173,6 +379,15 @@ public class LauncherActivity extends Activity {
     return "Not found, choose it again";
   }
 
+  private long sizeOf(Uri uri) {
+    String[] columns = {OpenableColumns.SIZE};
+    try (Cursor cursor = getContentResolver().query(uri, columns, null, null, null)) {
+      return cursor != null && cursor.moveToFirst() ? cursor.getLong(0) : 0;
+    } catch (Exception e) {
+      return 0;
+    }
+  }
+
   private void pick(int request, String type) {
     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
     intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -189,10 +404,17 @@ public class LauncherActivity extends Activity {
     Uri uri = data.getData();
     if (request == PICK_DISC) {
       try {
-        getContentResolver().takePersistableUriPermission(
-            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        keepAccess(uri, data);
         put(Options.DISC, uri.toString());
         BuildService.STATE.error = null;
+      } catch (SecurityException e) {
+        toast("Android did not give lasting access to that file.");
+      }
+    } else if (request == SAVE_COPY) {
+      try {
+        keepAccess(uri, data);
+        startForegroundService(new Intent(this, BuildService.class)
+            .putExtra(BuildService.TRIM_TO, uri.toString()));
       } catch (SecurityException e) {
         toast("Android did not give lasting access to that file.");
       }
@@ -206,6 +428,17 @@ public class LauncherActivity extends Activity {
       }
     }
     refresh();
+  }
+
+  /** Lasting access. With writing, if Android allows it, the full image can be deleted later. */
+  private void keepAccess(Uri uri, Intent data) {
+    int flags = data.getFlags()
+        & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+    try {
+      getContentResolver().takePersistableUriPermission(uri, flags | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    } catch (SecurityException e) {
+      getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    }
   }
 
   private void chooseDriver() {

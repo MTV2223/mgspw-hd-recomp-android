@@ -2,6 +2,7 @@ package com.mgshd.recomp;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -148,6 +149,63 @@ public class GameActivity extends ReXActivity {
   private static native void nativeSetPaused(boolean paused);
   private static native void nativeShowFps(boolean show);
   private static native void nativeStealthPad(boolean on);
+  private static native void nativeTouch(int buttons, int leftTrigger, int rightTrigger, int leftStick,
+      int rightStick);
+
+  private TouchPad touchPad;
+
+  private final InputManager.InputDeviceListener gamepads = new InputManager.InputDeviceListener() {
+    @Override
+    public void onInputDeviceAdded(int id) {
+      updateTouch();
+    }
+
+    @Override
+    public void onInputDeviceRemoved(int id) {
+      updateTouch();
+    }
+
+    @Override
+    public void onInputDeviceChanged(int id) {
+      updateTouch();
+    }
+  };
+
+  private static boolean hasGamepad() {
+    for (int id : InputDevice.getDeviceIds()) {
+      InputDevice device = InputDevice.getDevice(id);
+      // Some phones have a sensor that says it is a gamepad, so it needs a stick too.
+      if (device != null && !device.isVirtual() && device.supportsSource(InputDevice.SOURCE_GAMEPAD)
+          && device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Shows or hides the touch controls. They are away while the menu is open. */
+  private void updateTouch() {
+    if (mLayout == null) {
+      return;
+    }
+    int choice = TouchChoice.get(this);
+    boolean wanted = menu == null && (choice == TouchChoice.ALWAYS
+        || choice == TouchChoice.WITHOUT_GAMEPAD && !hasGamepad());
+    if (wanted && touchPad == null) {
+      touchPad = new TouchPad(this, (buttons, leftTrigger, rightTrigger, leftStick, rightStick) -> {
+        try {
+          nativeTouch(buttons, leftTrigger, rightTrigger, leftStick, rightStick);
+        } catch (UnsatisfiedLinkError e) {
+          Log.w("MGS2", "The game is not loaded yet");
+        }
+      }, this::openMenu);
+      mLayout.addView(touchPad, new ViewGroup.LayoutParams(-1, -1));
+    } else if (!wanted && touchPad != null) {
+      touchPad.releaseAll();
+      mLayout.removeView(touchPad);
+      touchPad = null;
+    }
+  }
 
   private SharedPreferences inGame() {
     return getSharedPreferences("in_game", MODE_PRIVATE);
@@ -155,6 +213,7 @@ public class GameActivity extends ReXActivity {
 
   /** The game stands still while the menu is open or the app is not on the screen. */
   private void updatePause() {
+    updateTouch();
     if (gyro != null) {
       gyro.update(menu == null && !inBackground);
     }
@@ -206,6 +265,12 @@ public class GameActivity extends ReXActivity {
         walk.setText(on ? "On" : "Off");
       });
     }
+    TextView touch = menu.addRow("Touch controls", null);
+    touch.setText(TouchChoice.name(this));
+    ((View) touch.getParent()).setOnClickListener(row -> {
+      TouchChoice.next(this);
+      touch.setText(TouchChoice.name(this));
+    });
     menu.addRow("Quit game", this::quit).setText("Unsaved progress is lost");
     mLayout.addView(menu, new ViewGroup.LayoutParams(-1, -1));
     menu.focusFirst();
@@ -293,6 +358,10 @@ public class GameActivity extends ReXActivity {
   @Override
   protected void onPause() {
     inBackground = true;
+    if (touchPad != null) {
+      touchPad.releaseAll();
+    }
+    getSystemService(InputManager.class).unregisterInputDeviceListener(gamepads);
     updatePause();
     super.onPause();
   }
@@ -301,6 +370,7 @@ public class GameActivity extends ReXActivity {
   protected void onResume() {
     super.onResume();
     inBackground = false;
+    getSystemService(InputManager.class).registerInputDeviceListener(gamepads, null);
     updatePause();
   }
 

@@ -7,19 +7,41 @@ import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** Reads files of an Xbox 360 disc image. */
 final class Disc {
-  private static final int SECTOR = 2048, MAX_FILE = 64 << 20;
+  static final int SECTOR = 2048;
+  private static final int MAX_FILE = 64 << 20;
   private static final long[] PARTITIONS = {0, 0xFB20, 0x20600, 0x2080000, 0xFD90000};
-  private static final byte[] MAGIC = "MICROSOFT*XBOX*MEDIA".getBytes(StandardCharsets.US_ASCII);
+  static final byte[] MAGIC = "MICROSOFT*XBOX*MEDIA".getBytes(StandardCharsets.US_ASCII);
 
-  private final FileChannel image;
-  private long base = -1;
-  private long rootSector, rootSize;
+  /** A file or a folder. The data of a folder is its table. */
+  static final class Entry {
+    final String name;
+    final long sector, size;
+    final byte flags;
+
+    Entry(String name, long sector, long size, byte flags) {
+      this.name = name;
+      this.sector = sector;
+      this.size = size;
+      this.flags = flags;
+    }
+
+    boolean isFolder() {
+      return (flags & 0x10) != 0;
+    }
+  }
+
+  final FileChannel image;
+  /** Where the part with the game starts in the image. */
+  final long base;
+  final long rootSector, rootSize;
 
   Disc(FileChannel image) throws IOException {
     this.image = image;
@@ -62,7 +84,21 @@ final class Disc {
 
   /** Returns the data of an entry of a folder. That of a folder is its table. */
   private byte[] find(byte[] folder, String name) throws IOException {
+    for (Entry entry : entries(folder)) {
+      if (entry.name.equalsIgnoreCase(name)) {
+        return read(base + entry.sector * SECTOR, checked(entry.size)).array();
+      }
+    }
+    return null;
+  }
+
+  List<Entry> entries(long sector, long size) throws IOException {
+    return entries(read(base + sector * SECTOR, checked(size)).array());
+  }
+
+  private static List<Entry> entries(byte[] folder) {
     ByteBuffer table = ByteBuffer.wrap(folder).order(ByteOrder.LITTLE_ENDIAN);
+    List<Entry> found = new ArrayList<>();
     ArrayDeque<Integer> todo = new ArrayDeque<>();
     Set<Integer> seen = new HashSet<>();
     todo.add(0);
@@ -78,13 +114,11 @@ final class Disc {
         }
         continue;
       }
-      long sector = table.getInt(at + 4) & 0xFFFFFFFFL, size = table.getInt(at + 8) & 0xFFFFFFFFL;
       int length = table.get(at + 13) & 0xFF;
       if (at + 14 + length <= table.limit()) {
-        String found = new String(table.array(), at + 14, length, StandardCharsets.ISO_8859_1);
-        if (found.equalsIgnoreCase(name)) {
-          return read(base + sector * SECTOR, checked(size)).array();
-        }
+        found.add(new Entry(new String(folder, at + 14, length, StandardCharsets.ISO_8859_1),
+            table.getInt(at + 4) & 0xFFFFFFFFL, table.getInt(at + 8) & 0xFFFFFFFFL,
+            table.get(at + 12)));
       }
       if (left != 0) {
         todo.add(left * 4);
@@ -93,7 +127,7 @@ final class Disc {
         todo.add(right * 4);
       }
     }
-    return null;
+    return found;
   }
 
   private ByteBuffer read(long at, int size) throws IOException {

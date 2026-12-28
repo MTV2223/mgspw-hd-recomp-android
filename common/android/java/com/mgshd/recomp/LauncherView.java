@@ -133,6 +133,35 @@ public final class LauncherView extends FrameLayout {
     return new Row(row, value);
   }
 
+  /** Adds a line that opens and closes a text under it. */
+  Row addFold(String label, String value, CharSequence text) {
+    TextView body = Look.text(getContext(), "", 14, Look.MIST, 400);
+    body.setText(text);
+    body.setLineSpacing(Look.dp(getContext(), 2), 1);
+    body.setPadding(Look.dp(getContext(), 18), Look.dp(getContext(), 10), Look.dp(getContext(), 18),
+        Look.dp(getContext(), 12));
+    body.setVisibility(GONE);
+    Row[] row = new Row[1];
+    row[0] = addRow(label, () -> {
+      boolean open = body.getVisibility() == GONE;
+      body.setVisibility(open ? VISIBLE : GONE);
+      row[0].set(value + (open ? "  \u25B2" : "  \u25BC"));
+      row[0].view.setContentDescription(label + (open ? ", open" : ", closed"));
+    });
+    row[0].set(value + "  \u25BC");
+    row[0].view.setContentDescription(label + ", closed");
+    actions.addView(body, new LinearLayout.LayoutParams(-1, -2));
+    return row[0];
+  }
+
+  /** Adds a small title over the lines that follow. */
+  void addHeading(String text) {
+    TextView heading = Look.text(getContext(), text, 14, Look.SIGNAL, 600);
+    heading.setPadding(Look.dp(getContext(), 18), Look.dp(getContext(), 18), Look.dp(getContext(), 18),
+        Look.dp(getContext(), 4));
+    actions.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+  }
+
   /** Adds the quiet actions side by side at the end. */
   void addFooter(String[] labels, Runnable[] runs) {
     LinearLayout footer = new LinearLayout(getContext());

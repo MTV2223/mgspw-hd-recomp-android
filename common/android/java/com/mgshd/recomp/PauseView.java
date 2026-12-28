@@ -6,6 +6,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** The menu over the paused game. */
@@ -24,10 +25,14 @@ public final class PauseView extends FrameLayout {
     panel.setOrientation(LinearLayout.VERTICAL);
     panel.setGravity(Gravity.CENTER_VERTICAL);
     panel.setPadding(0, Look.dp(context, 20), Look.dp(context, 28), Look.dp(context, 20));
-    addView(panel, new LayoutParams(Look.dp(context, 368), -1, Gravity.END));
-    TextView title = Look.text(context, "Paused", 38, Look.FOAM, 900);
+    ScrollView scroll = new ScrollView(context);
+    scroll.setFillViewport(true);
+    scroll.setVerticalScrollBarEnabled(false);
+    scroll.addView(panel, new ScrollView.LayoutParams(-1, -2));
+    addView(scroll, new LayoutParams(Look.dp(context, 368), -1, Gravity.END));
+    TextView title = Look.text(context, "Paused", 32, Look.FOAM, 900);
     title.setIncludeFontPadding(false);
-    title.setPadding(Look.dp(context, 18), 0, 0, Look.dp(context, 18));
+    title.setPadding(Look.dp(context, 18), 0, 0, Look.dp(context, 10));
     panel.addView(title);
   }
 
@@ -43,7 +48,7 @@ public final class PauseView extends FrameLayout {
     row.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
     Look.clickable(row);
     row.setOnClickListener(view -> action.run());
-    panel.addView(row, new LinearLayout.LayoutParams(-1, Look.dp(getContext(), 54)));
+    panel.addView(row, new LinearLayout.LayoutParams(-1, Look.dp(getContext(), 46)));
     if (first == null) {
       first = row;
     }

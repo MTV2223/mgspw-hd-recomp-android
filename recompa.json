@@ -6,7 +6,7 @@
   "original_platform": "xbox360",
   "type": "recomp",
   "upstream": "https://github.com/MTV2223/mgspw-hd-recomp-android",
-  "description": "Native recompilation of Metal Gear Solid: Peace Walker from the Xbox 360 HD Collection. Builds the game once on the device from your own disc 2 image. Early test version, needs a gamepad.",
+  "description": "Native recompilation of Metal Gear Solid: Peace Walker from the Xbox 360 HD Collection. Builds the game once on the device from your own disc 2 image. Early test version, works with a gamepad or touch controls.",
   "genres": [
     "action",
     "adventure"

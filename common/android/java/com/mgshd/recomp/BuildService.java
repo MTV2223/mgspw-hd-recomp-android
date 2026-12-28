@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.IBinder;
@@ -15,10 +16,14 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.StatFs;
+import android.provider.DocumentsContract;
+import android.system.Os;
+import android.system.StructStatVfs;
 import android.util.Log;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 
 /** Builds the game once from the player's disc, also while the app is not on the screen. */
@@ -28,10 +33,14 @@ public class BuildService extends Service {
     boolean building;
     /** Whether only the last step is left. */
     boolean update;
+    /** Whether it makes a smaller copy of the disc instead. */
+    boolean trim;
     float done;
     String step = "";
     /** Why the last build ended, or null. */
     String error;
+    /** Why the last copy ended, or null. Shown once. */
+    String trimError;
     long began;
   }
 
@@ -42,6 +51,9 @@ public class BuildService extends Service {
   private static final Handler MAIN = new Handler(Looper.getMainLooper());
   private static final int NOTIFICATION = 1;
   private static GameBuilder builder;
+  private static DiscTrimmer trimmer;
+  /** In the intent: the empty file for a smaller copy of the disc. */
+  static final String TRIM_TO = "trim_to";
 
   private PowerManager.WakeLock awake;
   private int shownPercent = -1;
@@ -82,6 +94,9 @@ public class BuildService extends Service {
     if (builder != null) {
       builder.cancel();
     }
+    if (trimmer != null) {
+      trimmer.cancel();
+    }
   }
 
   @Override
@@ -95,7 +110,8 @@ public class BuildService extends Service {
     manager.createNotificationChannel(new NotificationChannel(
         "build", "Building the game", NotificationManager.IMPORTANCE_LOW));
     if (!STATE.building) {
-      STATE.update = isUpdate(this);
+      STATE.trim = intent.hasExtra(TRIM_TO);
+      STATE.update = !STATE.trim && isUpdate(this);
     }
     startForeground(NOTIFICATION, notification("Starting", 0));
     if (STATE.building) {
@@ -104,15 +120,97 @@ public class BuildService extends Service {
     STATE.building = true;
     STATE.done = 0;
     STATE.step = "Starting";
-    STATE.error = null;
+    if (STATE.trim) {
+      STATE.trimError = null;
+    } else {
+      STATE.error = null;
+    }
     STATE.began = System.currentTimeMillis();
     changed();
     awake = getSystemService(PowerManager.class)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "recomp:build");
     awake.acquire(2 * 60 * 60 * 1000L);
     Uri disc = Uri.parse(Options.of(this).getString(Options.DISC, ""));
-    new Thread(() -> work(disc), "Build").start();
+    if (STATE.trim) {
+      Uri copy = Uri.parse(intent.getStringExtra(TRIM_TO));
+      new Thread(() -> trim(disc, copy), "Trim").start();
+    } else {
+      new Thread(() -> work(disc), "Build").start();
+    }
     return START_NOT_STICKY;
+  }
+
+  /** Makes a smaller copy of the disc, and uses it from then on once it is complete and checked. */
+  private void trim(Uri disc, Uri copy) {
+    String error = null;
+    boolean ours = false;
+    try (ParcelFileDescriptor from = getContentResolver().openFileDescriptor(disc, "r");
+        ParcelFileDescriptor to = getContentResolver().openFileDescriptor(copy, "rw");
+        FileInputStream image = new FileInputStream(from.getFileDescriptor());
+        FileOutputStream out = new FileOutputStream(to.getFileDescriptor());
+        FileInputStream back = new FileInputStream(to.getFileDescriptor())) {
+      // Never over a file that has something in it. It could be the disc image itself.
+      if (Os.fstat(to.getFileDescriptor()).st_size != 0) {
+        throw new GameBuilder.BuildException("That file already exists. Save the copy under a new name.");
+      }
+      ours = true;
+      Options.of(this).edit().putString(Options.PARTIAL, copy.toString()).commit();
+      DiscTrimmer made = new DiscTrimmer(image.getChannel(), Game.of(this).trim);
+      MAIN.post(() -> trimmer = made);
+      StructStatVfs room = Os.fstatvfs(to.getFileDescriptor());
+      long free = room.f_bavail * room.f_frsize;
+      if (free < made.size() + (64 << 20)) {
+        throw new GameBuilder.BuildException("There is not enough space there. The copy needs "
+            + gigabytes(made.size()) + ", and " + gigabytes(free) + " are free.");
+      }
+      int[] shown = {-1};
+      made.write(out.getChannel(), back.getChannel(), (step, done) -> {
+        if (shown[0] != (int) (done * 100)) {
+          shown[0] = (int) (done * 100);
+          progress(step, done);
+        }
+      });
+    } catch (InterruptedException e) {
+      error = "";
+    } catch (GameBuilder.BuildException e) {
+      error = e.getMessage();
+    } catch (SecurityException | java.io.FileNotFoundException e) {
+      error = "The disc image or the new file can't be opened. Choose the disc image again.";
+    } catch (Exception e) {
+      Log.e("Recomp", "The copy failed", e);
+      String why = String.valueOf(e.getMessage());
+      error = why.contains("EFBIG") || why.contains("File too large")
+          ? "This storage can't hold files over 4 GB (it is formatted as FAT32). Save the copy somewhere else."
+          : why.contains("ENOSPC") || why.contains("No space left") ? "The storage is full."
+          : "The copy failed. " + why;
+    }
+    if (error != null && ours) {
+      delete(this, copy);
+    }
+    SharedPreferences.Editor options = Options.of(this).edit().remove(Options.PARTIAL);
+    if (error == null) {
+      options.putString(Options.DISC, copy.toString()).putString(Options.OLD_DISC, disc.toString());
+    }
+    options.commit();  // on disk before the game process reads it
+    String result = error;
+    MAIN.post(() -> {
+      STATE.trimError = result;
+      finish();
+    });
+  }
+
+  /** Deletes a file of the player. Returns whether Android allowed it. */
+  static boolean delete(Context context, Uri file) {
+    try {
+      return DocumentsContract.deleteDocument(context.getContentResolver(), file);
+    } catch (Exception e) {
+      Log.w("Recomp", "Not deleted", e);
+      return false;
+    }
+  }
+
+  static String gigabytes(long bytes) {
+    return String.format(java.util.Locale.ENGLISH, "%.1f GB", bytes / 1e9);
   }
 
   private void work(Uri disc) {
@@ -193,16 +291,21 @@ public class BuildService extends Service {
     }
     String result = error;
     MAIN.post(() -> {
-      STATE.building = false;
       STATE.error = result;
-      builder = null;
-      if (awake.isHeld()) {
-        awake.release();
-      }
-      stopForeground(STOP_FOREGROUND_REMOVE);
-      stopSelf();
-      changed();
+      finish();
     });
+  }
+
+  private void finish() {
+    STATE.building = false;
+    builder = null;
+    trimmer = null;
+    if (awake.isHeld()) {
+      awake.release();
+    }
+    stopForeground(STOP_FOREGROUND_REMOVE);
+    stopSelf();
+    changed();
   }
 
   private void progress(String step, float done) {
@@ -230,7 +333,8 @@ public class BuildService extends Service {
         new Intent(this, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE);
     return new Notification.Builder(this, "build").setSmallIcon(android.R.drawable.stat_sys_download)
-        .setContentTitle((STATE.update ? "Updating " : "Building ") + Game.of(this).title + " for this device").setContentText(step)
+        .setContentTitle(STATE.trim ? "Making a smaller copy of the disc"
+            : (STATE.update ? "Updating " : "Building ") + Game.of(this).title + " for this device").setContentText(step)
         .setProgress(100, percent, false).setOngoing(true).setContentIntent(open).build();
   }
 }

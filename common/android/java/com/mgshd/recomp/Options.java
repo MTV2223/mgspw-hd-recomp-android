@@ -5,6 +5,11 @@ import android.content.SharedPreferences;
 
 /** Launcher choices. The game process reads them once at start. */
 final class Options {
+  /**
+   * For the smaller copy of the disc: OLD_DISC is the full image it was made from, until the player
+   * says what to do with it. PARTIAL is a copy that is not finished.
+   */
+  static final String OLD_DISC = "old_disc", PARTIAL = "partial_disc";
   static final String DISC = "disc", DRIVER = "driver", FPS = "fps", RECORD = "record_level", FAST = "fast_graphics";
 
   /** What the game records: 1 is one line a second, 2 adds the GPU work of every frame. */

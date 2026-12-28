@@ -1,11 +1,17 @@
 #include "pad.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 
 namespace {
 std::atomic<bool> g_stealth_walk{false};
+/** The touch controls: buttons in the low 16 bits, then the left and the right trigger. */
+std::atomic<uint32_t> g_touch{0};
+/** Their sticks: left x, left y, right x, right y, 16 bits each from the low end. */
+std::atomic<uint64_t> g_touch_sticks{0};
 std::atomic<std::chrono::steady_clock::time_point> g_in_play{};
 
 // The state, big endian: packet (32 bits), buttons (16), triggers (2 x 8), sticks (4 x 16).
@@ -18,11 +24,18 @@ void Set(uint8_t* at, int value) {
 }
 }  // namespace
 
-#ifdef MGS2_AUDIO_DUMP  // test build: the gamepad from a file, and the choice by a file
+#ifdef MGS2_AUDIO_DUMP  // test build: the gamepad and the touch controls from files
 #include <cstdio>
 #include <unistd.h>
 static void Test(uint8_t* state) {
   g_stealth_walk = access("/tmp/stealth.txt", F_OK) == 0;
+  if (FILE* file = std::fopen("/tmp/touch.txt", "r")) {  // as nativeTouch gets it, in hex
+    unsigned touch = 0, left = 0, right = 0;
+    if (std::fscanf(file, "%x %x %x", &touch, &left, &right) == 3) {
+      pad::Touch(touch, left, right);
+    }
+    std::fclose(file);
+  }
   if (FILE* file = std::fopen("/tmp/pad.txt", "r")) {  // buttons(hex) lt rt lx ly rx ry
     unsigned buttons = 0;
     int v[6] = {};
@@ -39,6 +52,31 @@ static void Test(uint8_t* state) {
 }
 #endif
 
+// Adds what the fingers hold to what the gamepad has. Of a stick the one that is tilted more counts.
+static void AddTouch(uint8_t* state) {
+  const uint32_t touch = g_touch.load(std::memory_order_relaxed);
+  const uint64_t sticks = g_touch_sticks.load(std::memory_order_relaxed);
+  if (touch == 0 && sticks == 0) {
+    return;
+  }
+  Set(state + 4, Get(state + 4) | static_cast<int>(touch & 0xFFFF));
+  state[6] = std::max(state[6], static_cast<uint8_t>(touch >> 16));
+  state[7] = std::max(state[7], static_cast<uint8_t>(touch >> 24));
+  for (int stick = 0; stick < 2; ++stick) {
+    uint8_t* at = state + 8 + stick * 4;
+    const int x = static_cast<int16_t>(sticks >> (stick * 32)), y = static_cast<int16_t>(sticks >> (stick * 32 + 16));
+    if (std::hypot(x, y) > std::hypot(Get(at), Get(at + 2))) {
+      Set(at, x);
+      Set(at + 2, y);
+    }
+  }
+}
+
+void pad::Touch(uint32_t buttons, uint32_t left, uint32_t right) {
+  g_touch.store(buttons, std::memory_order_relaxed);
+  g_touch_sticks.store(uint64_t{right} << 32 | left, std::memory_order_relaxed);
+}
+
 void pad::InPlay() {
   g_in_play.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
 }
@@ -47,6 +85,7 @@ void pad::Apply(uint8_t* state, int tilt, uint16_t keep_buttons, bool keep_left,
 #ifdef MGS2_AUDIO_DUMP
   Test(state);
 #endif
+  AddTouch(state);
   constexpr int kUp = 1, kDown = 2, kLeft = 4, kRight = 8, kTrigger = 30, kStick = 9000;
   const int buttons = Get(state + 4);
   if ((buttons & 15) == 0 || (buttons & keep_buttons) != 0 || (keep_left && state[6] > kTrigger) ||
@@ -74,5 +113,11 @@ void pad::Apply(uint8_t* state, int tilt, uint16_t keep_buttons, bool keep_left,
 extern "C" JNIEXPORT void JNICALL Java_com_mgshd_recomp_GameActivity_nativeStealthPad(
     JNIEnv*, jclass, jboolean on) {
   g_stealth_walk = on;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_mgshd_recomp_GameActivity_nativeTouch(
+    JNIEnv*, jclass, jint buttons, jint left_trigger, jint right_trigger, jint left, jint right) {
+  pad::Touch(static_cast<uint32_t>(buttons & 0xFFFF) | static_cast<uint32_t>(left_trigger & 255) << 16 |
+                 static_cast<uint32_t>(right_trigger & 255) << 24,
+             static_cast<uint32_t>(left), static_cast<uint32_t>(right));
 }
 #endif
