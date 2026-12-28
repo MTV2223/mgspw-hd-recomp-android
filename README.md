@@ -42,7 +42,7 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 4. In the game, **Back** opens the quick menu, with the settings below and Quit.
 
 Keep the ISO on the device, the game reads its data from there. `python tools/trim_disc.py mgspw disc2.iso
-"Peace Walker only.iso"` makes a smaller copy on your PC without the empty space of the disc. The original is not
+"Peace Walker only.iso"` makes a copy of about 4.3 GB on your PC, instead of 8.7 GB. The original is not
 changed. Keep it.
 
 **Gyro aiming:** press **Back** in the game and turn on **Gyro aiming**. Move the device while you aim, also together
