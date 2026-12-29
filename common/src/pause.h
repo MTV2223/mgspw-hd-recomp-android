@@ -9,4 +9,7 @@ void Set(bool paused);
 /** Called for every frame and every block of sound. Returns when the game may go on. */
 void Wait();
 
+/** The frame rate that the player's choice limits the game to, 0 for none. */
+int FrameLimit();
+
 }  // namespace game_pause

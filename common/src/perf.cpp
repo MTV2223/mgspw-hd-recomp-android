@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <link.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
@@ -42,6 +43,7 @@ rex::gpu::FrameStats Frames() {
 }
 
 std::atomic<bool> g_show_fps{true};
+std::atomic<bool> g_guard{false};
 
 class FpsOverlay final : public rex::ui::DialogBase {
  public:
@@ -278,6 +280,66 @@ class DriverModeTuner {
   bool testing_ = false;
 };
 
+/** The value of a line such as "VmRSS:  123 kB" in megabytes, or -1. */
+long ReadMegabytes(const char* path, const std::string& name) {
+  std::ifstream file(path);
+  for (std::string line; std::getline(file, line);) {
+    if (line.starts_with(name)) {
+      return std::atol(line.c_str() + name.size()) / 1024;
+    }
+  }
+  return -1;
+}
+
+/** What the GPU driver has allocated in all apps, or -1. */
+long GpuMegabytes() {
+  const long bytes = ReadNumber("/sys/class/kgsl/kgsl/page_alloc");
+  return bytes < 0 ? -1 : bytes >> 20;
+}
+
+/** Writes ReXGlue's current log to the storage. */
+void SyncNewestLog(const std::filesystem::path& folder) {
+  std::error_code error;
+  std::filesystem::path newest;
+  std::filesystem::file_time_type newest_time;
+  for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end;
+       it.increment(error)) {
+    std::error_code ignored;
+    const auto time = it->last_write_time(ignored);
+    if (it->path().extension() == ".log" && (newest.empty() || time > newest_time)) {
+      newest = it->path();
+      newest_time = time;
+    }
+  }
+  if (const int file = newest.empty() ? -1 : open(newest.c_str(), O_WRONLY | O_CLOEXEC); file >= 0) {
+    fdatasync(file);
+    close(file);
+  }
+}
+
+/**
+ * A GPU that never finishes its work also stops the phone's own screen. Without this only a forced
+ * power off helps. The end of the app frees the GPU.
+ */
+class HangRescue {
+ public:
+  void Tick(unsigned long long frames, long gpu_busy, FILE* csv) {
+    seconds_ = frames == 0 && gpu_busy >= 90 && played_ ? seconds_ + 1 : 0;
+    played_ = played_ || frames > 10;
+    if (seconds_ < 6) {
+      return;
+    }
+    std::fprintf(csv, "# The GPU was busy for 6 seconds without a frame, so the app ended itself\n");
+    std::fflush(csv);
+    fdatasync(fileno(csv));
+    kill(getpid(), SIGKILL);
+  }
+
+ private:
+  int seconds_ = 0;
+  bool played_ = false;
+};
+
 void Record(std::filesystem::path folder, bool sample, std::string note) {
   std::error_code ignored;
   std::filesystem::create_directories(folder, ignored);
@@ -290,7 +352,7 @@ void Record(std::filesystem::path folder, bool sample, std::string note) {
   }
   std::fprintf(csv, "# %s\n", note.c_str());
   std::fprintf(csv, "seconds,fps,frame_ms,frames,gpu_busy_percent,gpu_mhz,core_mhz,driver_mode,"
-                    "title_draws_per_frame,host_draws_per_frame,"
+                    "title_draws_per_frame,host_draws_per_frame,app_mb,free_mb,gpu_mb,"
                     "threads(name:percent_of_a_core@core)\n");
   if (sample) {
     struct sigaction action = {};
@@ -312,6 +374,8 @@ void Record(std::filesystem::path folder, bool sample, std::string note) {
   std::vector<int> busy;
   int seconds = 0;
   DriverModeTuner tuner;
+  HangRescue hang;
+  long available_noted = 0;
 
   while (g_running) {
     if (sample && !busy.empty()) {
@@ -323,6 +387,22 @@ void Record(std::filesystem::path folder, bool sample, std::string note) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     const auto now = Clock::now();
+    if (const long available = ReadMegabytes("/proc/meminfo", "MemAvailable:"); g_guard && available >= 0) {
+      if (available + 250 < available_noted) {
+        std::fprintf(csv, "# %.1f s: %ld MB free, %ld MB GPU\n",
+                     std::chrono::duration<double>(now - began).count(), available, GpuMegabytes());
+        std::fflush(csv);
+        SyncNewestLog(folder);
+        fdatasync(fileno(csv));
+      }
+      available_noted = available;
+      if (available < 450) {
+        std::fprintf(csv, "# Memory ran out, so the app ended itself before the device stops\n");
+        std::fflush(csv);
+        fdatasync(fileno(csv));
+        kill(getpid(), SIGKILL);
+      }
+    }
     if (now - last < std::chrono::seconds(1)) {
       continue;
     }
@@ -361,9 +441,12 @@ void Record(std::filesystem::path folder, bool sample, std::string note) {
     const std::uint64_t title_draws = stats.title_draw_count;
     const std::uint64_t host_draws = stats.host_draw_count;
     const std::uint64_t drawn_frames = std::max<std::uint64_t>(frames, 1);
-    std::fprintf(csv, ",%s,%llu,%llu,", tuner.Name(),
+    std::fprintf(csv, ",%s,%llu,%llu,%ld,%ld,%ld,", tuner.Name(),
                  static_cast<unsigned long long>((title_draws - title_draws_before) / drawn_frames),
-                 static_cast<unsigned long long>((host_draws - host_draws_before) / drawn_frames));
+                 static_cast<unsigned long long>((host_draws - host_draws_before) / drawn_frames),
+                 ReadMegabytes("/proc/self/status", "VmRSS:"),
+                 ReadMegabytes("/proc/meminfo", "MemAvailable:"),
+                 GpuMegabytes());
     title_draws_before = title_draws;
     host_draws_before = host_draws;
     tuner.Tick(stats.fps, gpu_busy);
@@ -378,6 +461,12 @@ void Record(std::filesystem::path folder, bool sample, std::string note) {
     }
     std::fputc('\n', csv);
     std::fflush(csv);
+    if (g_guard) {
+      // To the storage each second, so that it survives when the device has to be forced off.
+      fdatasync(fileno(csv));
+      SyncNewestLog(folder);
+      hang.Tick(frames, gpu_busy, csv);
+    }
 
     if (sample) {
       const size_t end = g_ring_end.load(std::memory_order_relaxed);
@@ -432,6 +521,10 @@ void AddFpsOverlay(rex::ui::IUISystem& ui) {
     return;
   }
   ui.ShowOverlay("fps", true);
+}
+
+void EndBeforeDeviceFreezes() {
+  g_guard = true;
 }
 
 void Start(const std::filesystem::path& folder, bool sample, const std::string& note) {

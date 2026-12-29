@@ -1,0 +1,94 @@
+diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
+index bc641a1..e1e35f5 100644
+--- a/src/kernel/xma/context.cpp
++++ b/src/kernel/xma/context.cpp
+@@ -102,7 +102,7 @@ bool XMAContext::Work() {
+   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
+ 
+   if (data.IsConsumeOnlyContext()) {
+-    if (current_frame_remaining_subframes_ == 0) {
++    if (current_frame_remaining_subframes_ == 0 && !FlushCarry(data)) {
+       return true;
+     }
+     Consume(&output_rb, &data);
+@@ -125,7 +125,8 @@ bool XMAContext::Work() {
+     Decode(&data);
+     wrote_any |= (Consume(&output_rb, &data) > 0);
+ 
+-    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0) ||
++    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0 &&
++         !FlushCarry(data)) ||
+         data.error_status == 4) {
+       break;
+     }
+@@ -185,6 +186,8 @@ void XMAContext::ResetDecoderState() {
+   decoded_frame_.fill(0);
+   carry_frame_.fill(0);
+   carry_valid_ = false;
++  is_stream_ = false;
++  carry_flushed_ = false;
+   pending_output_limit_ = 0;
+   pending_start_skip_ = 0;
+   current_frame_remaining_subframes_ = 0;
+@@ -508,12 +511,38 @@ bool XMAContext::DecodePacket(AVCodecContext* av_context, const AVPacket* av_pac
+   return true;
+ }
+ 
++bool XMAContext::FlushCarry(const XMA_CONTEXT_DATA& data) {
++  // A frame is only complete with the head of the next one. The last has none, and without it a
++  // sound of a tenth of a second would lose a sixth of its length.
++  const u8 subframes = static_cast<u8>(4 << data.is_stereo);
++  if (!carry_valid_ || is_stream_ || data.loop_count ||
++      remaining_subframe_blocks_in_output_buffer_ <
++          static_cast<i32>(subframes) + static_cast<i32>(data.output_buffer_padding)) {
++    return false;
++  }
++  const size_t pad_bytes = kDecoderStartPadding * kBytesPerSample << data.is_stereo;
++  const size_t carry_bytes = (kBytesPerFrameChannel << data.is_stereo) - pad_bytes;
++  std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
++  std::memset(raw_frame_.data() + carry_bytes, 0, pad_bytes);
++  current_frame_remaining_subframes_ = subframes;
++  loop_frame_output_limit_ = pending_output_limit_;
++  current_frame_remaining_subframes_ -=
++      std::min(pending_start_skip_, current_frame_remaining_subframes_);
++  carry_valid_ = false;
++  carry_flushed_ = true;
++  return current_frame_remaining_subframes_ != 0;
++}
++
+ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+   REX_PROFILE_SCOPE("apu");
+ 
+   if (!data->IsAnyInputBufferValid()) {
+     return;
+   }
++  if (carry_flushed_ || (data->input_buffer_0_valid && data->input_buffer_1_valid)) {
++    carry_flushed_ = false;
++    is_stream_ = true;
++  }
+ 
+   if (current_frame_remaining_subframes_ > 0) {
+     return;
+diff --git a/src/kernel/xma/context.h b/src/kernel/xma/context.h
+index 9072812..7556867 100644
+--- a/src/kernel/xma/context.h
++++ b/src/kernel/xma/context.h
+@@ -254,6 +254,8 @@ class XMAContext {
+    * @param data The context data.
+    */
+   void Decode(XMA_CONTEXT_DATA* data);
++  /** Completes the last frame of a sound with silence. Returns whether there is one to consume. */
++  bool FlushCarry(const XMA_CONTEXT_DATA& data);
+   u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
+   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
+   void ClearLocked(XMA_CONTEXT_DATA* data);
+@@ -313,6 +315,9 @@ class XMAContext {
+   bool loop_start_skip_pending_ = false;
+ 
+   bool carry_valid_ = false;
++  /** Whether input followed other input, which then can't be the end when there is none. */
++  bool is_stream_ = false;
++  bool carry_flushed_ = false;
+   /**
+    * Pending limit and skip belong to the frame being assembled,
+    * so they apply one decode after the frame they belong to.

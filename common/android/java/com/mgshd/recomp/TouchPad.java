@@ -13,6 +13,7 @@ import android.view.View;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * An Xbox gamepad on the screen. The sticks start where a thumb lands in their half of the screen.
@@ -97,13 +98,16 @@ public final class TouchPad extends View {
   private final RectF box = new RectF();
   private final Output output;
   private final Runnable openMenu;
+  /** Whether the game asks something, see prompts.cpp. */
+  private final BooleanSupplier question;
   private float unit = 1, crossX, crossY, crossSize;
   private int crossBits;
 
-  public TouchPad(Context context, Output output, Runnable openMenu) {
+  public TouchPad(Context context, Output output, Runnable openMenu, BooleanSupplier question) {
     super(context);
     this.output = output;
     this.openMenu = openMenu;
+    this.question = question;
     int plain = 0xFFFFFFFF;
     controls.add(new Control(LT, "LT", plain, true));
     controls.add(new Control(LB, "LB", plain, true));
@@ -167,6 +171,9 @@ public final class TouchPad extends View {
 
   @Override
   public boolean onTouchEvent(MotionEvent event) {
+    if (event.getActionMasked() == MotionEvent.ACTION_DOWN && question.getAsBoolean()) {
+      return false;  // the finger is for the answer below, not for a stick
+    }
     int index = event.getActionIndex(), id = event.getPointerId(index);
     switch (event.getActionMasked()) {
       case MotionEvent.ACTION_DOWN:

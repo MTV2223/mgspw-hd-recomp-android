@@ -40,6 +40,7 @@ public class GameActivity extends ReXActivity {
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     try {
       Os.setenv("MGS2_SINGLE_PASS", Options.fastGraphics(this) ? "1" : "0", true);
+      Os.setenv("MGS2_COLORS", Look.colors(), true);
       Os.setenv("MGS2_FPS", Options.fps(this) ? "1" : "0", true);
       if (Options.record(this) > 0) {
         Os.setenv("MGS2_BLACKBOX_DIR", new File(getFilesDir(), "blackbox").getAbsolutePath(), true);
@@ -111,6 +112,9 @@ public class GameActivity extends ReXActivity {
   @Override
   public void onWindowFocusChanged(boolean focused) {
     super.onWindowFocusChanged(focused);
+    // Under Android's quick settings the game has to leave the GPU to them, or they stutter.
+    covered = !focused;
+    updatePause();
     if (focused) {
       fillScreen();
     }
@@ -142,12 +146,14 @@ public class GameActivity extends ReXActivity {
   }
 
   private PauseView menu;
-  private boolean inBackground, showFps;
+  private boolean inBackground, covered, showFps;
   /** Null for a game that does not use it. */
   private GyroAim gyro;
 
   private static native void nativeSetPaused(boolean paused);
   private static native void nativeShowFps(boolean show);
+  private static native boolean nativeIsPromptShown();
+  private static native void nativeFrameLimit(int fps);
   private static native void nativeStealthPad(boolean on);
   private static native void nativeTouch(int buttons, int leftTrigger, int rightTrigger, int leftStick,
       int rightStick);
@@ -198,7 +204,13 @@ public class GameActivity extends ReXActivity {
         } catch (UnsatisfiedLinkError e) {
           Log.w("MGS2", "The game is not loaded yet");
         }
-      }, this::openMenu);
+      }, this::openMenu, () -> {
+        try {
+          return nativeIsPromptShown();
+        } catch (UnsatisfiedLinkError e) {
+          return false;
+        }
+      });
       mLayout.addView(touchPad, new ViewGroup.LayoutParams(-1, -1));
     } else if (!wanted && touchPad != null) {
       touchPad.releaseAll();
@@ -218,9 +230,12 @@ public class GameActivity extends ReXActivity {
       gyro.update(menu == null && !inBackground);
     }
     try {
-      nativeSetPaused(menu != null || inBackground);
+      nativeSetPaused(menu != null || inBackground || covered);
       if (Game.of(this).stealthPad) {
         nativeStealthPad(inGame().getBoolean("stealth_pad", false));
+      }
+      if (Game.of(this).frameLimit) {
+        nativeFrameLimit(inGame().getBoolean("frame_limit", true) ? 30 : 0);
       }
     } catch (UnsatisfiedLinkError e) {
       Log.w("MGS2", "The game is not loaded yet");
@@ -263,6 +278,16 @@ public class GameActivity extends ReXActivity {
         inGame().edit().putBoolean("stealth_pad", on).apply();
         nativeStealthPad(on);
         walk.setText(on ? "On" : "Off");
+      });
+    }
+    if (Game.of(this).frameLimit) {
+      TextView limit = menu.addRow("Steady 30 FPS", null);
+      limit.setText(inGame().getBoolean("frame_limit", true) ? "On" : "Off");
+      ((View) limit.getParent()).setOnClickListener(row -> {
+        boolean on = !inGame().getBoolean("frame_limit", true);
+        inGame().edit().putBoolean("frame_limit", on).apply();
+        nativeFrameLimit(on ? 30 : 0);
+        limit.setText(on ? "On" : "Off");
       });
     }
     TextView touch = menu.addRow("Touch controls", null);

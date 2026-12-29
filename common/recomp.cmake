@@ -14,7 +14,8 @@ function(recomp_game id)
   # OBJECT and never STATIC: an archive would silently drop the hooks.
   add_library(${id}_common OBJECT src/${id}_hooks.cpp ${RECOMP_COMMON}/src/perf.cpp
               ${RECOMP_COMMON}/src/pause.cpp ${RECOMP_COMMON}/src/blackbox.cpp
-              ${RECOMP_COMMON}/src/gyro.cpp ${RECOMP_COMMON}/src/pad.cpp)
+              ${RECOMP_COMMON}/src/gyro.cpp ${RECOMP_COMMON}/src/pad.cpp
+              ${RECOMP_COMMON}/src/threads.cpp ${RECOMP_COMMON}/src/prompts.cpp)
   target_include_directories(${id}_common PRIVATE ${RECOMP_COMMON}/src)
   rexglue_setup_host_library(${id}_common)
   if (MGS2_AUDIO_DUMP)

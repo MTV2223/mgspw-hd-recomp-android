@@ -26,6 +26,15 @@ final class Look {
     FOAM = foam;
   }
 
+  /** For the questions that the game's own part draws, see prompts.cpp. */
+  static String colors() {
+    StringBuilder text = new StringBuilder();
+    for (int color : new int[] {ABYSS, HULL, GLOW, STEEL, SIGNAL, MIST, FOAM}) {
+      text.append(text.length() > 0 ? "," : "").append(Integer.toHexString(color & 0xFFFFFF));
+    }
+    return text.toString();
+  }
+
   static void clickable(View view) {
     view.setClickable(true);
     view.setFocusable(true);

@@ -22,4 +22,10 @@ void ShowFps(bool show);
 void Start(const std::filesystem::path& folder, bool sample, const std::string& note);
 void Stop();
 
+/**
+ * For test builds of a game that can freeze the whole device: while it records, the app ends itself
+ * when the GPU hangs or the memory runs out, and the logs go to the storage each second.
+ */
+void EndBeforeDeviceFreezes();
+
 }  // namespace perf

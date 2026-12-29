@@ -34,7 +34,7 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 
 ## Install and play
 
-1. Download `MGSPW-HD-Recomp-App-v0.5.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
+1. Download `MGSPW-HD-Recomp-App-v0.6.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
    and install it.
 2. Copy your ISO to the device. Open the app and tap **Choose your disc**.
 3. Tap **Build the game** and wait until it says **Play**. This happens once. It keeps all cores busy for some
@@ -58,6 +58,9 @@ with the stick. **Gyro sensitivity** goes from 50% to 300%. It is off at first.
 **D-pad stealth walk:** also in the quick menu, off at first. The D-pad then moves Snake at the slow, quiet walk, as in
 MGS3. It keeps its own functions in menus, with LB or RB held to choose items, and with LT held to aim and zoom. For
 the action on up and crouching on down use the face buttons.
+
+**Questions of the game:** such as whether to overwrite a save. Tap an answer, or choose it with the D-pad or the left
+stick and press A.
 
 **Updating:** install the new version over the old one. Your saves and the built game stay, and most updates take
 only seconds.

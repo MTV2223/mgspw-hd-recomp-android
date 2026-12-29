@@ -206,6 +206,9 @@ REX_HOOK_RAW(sub_82C2D578) {
 REX_EXTERN(__imp__sub_82F44D00);
 REX_HOOK_RAW(sub_82F44D00) {
   const u32 user = ctx.r3.u32, state = ctx.r4.u32;
+  if (user == 0) {
+    game_pause::Wait();  // the sound thread alone does not hold the game
+  }
   __imp__sub_82F44D00(ctx, base);
   if (user == 0 && ctx.r3.u32 == 0) {
     pad::Apply(base + state, 19500, 0x300, true, false);

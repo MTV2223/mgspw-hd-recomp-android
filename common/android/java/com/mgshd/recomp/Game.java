@@ -39,6 +39,8 @@ final class Game {
   final boolean gyro;
   /** Whether its hooks can turn the D-pad into a slow, quiet walk. */
   final boolean stealthPad;
+  /** Offers an even rate of 30 frames per second, for games that can run a little faster. */
+  final boolean frameLimit;
   private final boolean terrain;
   /** Which disc of the collection it is on. */
   final int disc;
@@ -57,6 +59,7 @@ final class Game {
     title = json.getString("title");
     gyro = json.optBoolean("gyro");
     stealthPad = json.optBoolean("stealth_pad");
+    frameLimit = json.optBoolean("frame_limit");
     terrain = json.optString("background").equals("terrain");
     disc = json.optInt("disc_number", 1);
     JSONObject keep = json.getJSONObject("trim");

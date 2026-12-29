@@ -4,6 +4,13 @@
   "disc": "Supported: MGS HD Collection disc 2, title 4B4E083C, version 0.0.0.9.",
   "trim": {"needed": ["default.xex", "ms0", "shader"], "leave_out": ["$systemupdate"]},
   "news": [
+    {"version": "0.6", "changes": [
+      "Questions such as whether to overwrite a save have a wide window with large buttons, in the app's yellow",
+      "They can be answered with the gamepad too: D-pad or left stick, then A",
+      "Taps on them get through when the touch controls are on",
+      "Fixed: the game went on behind the Back menu. Now it stops there, and under Android's quick settings",
+      "Fixed a possible crash in the graphics driver"
+    ]},
     {"version": "0.5", "changes": [
       "Free up space: trims your disc image from 8.7 GB to about 4.3 GB",
       "Touch controls: an Xbox gamepad on the screen, here and in the Back menu",

@@ -111,6 +111,79 @@ index 47adebb..9780a58 100644
  class REX_GPU_API GraphicsSettings final : public SettingOwner {
   public:
    GraphicsSettings();
+diff --git a/include/rex/ui/dialog.h b/include/rex/ui/dialog.h
+index d3dfeda..929d4b3 100644
+--- a/include/rex/ui/dialog.h
++++ b/include/rex/ui/dialog.h
+@@ -40,6 +40,8 @@ struct PromptConfig {
+   std::string default_text = {};
+   /** Longest text the field accepts in characters. 0 means no limit. */
+   u32 max_length = 0;
++  /** Index of the button that the gamepad is on at first. */
++  u32 default_button = 0;
+ };
+ 
+ struct PromptResult {
+diff --git a/include/rex/ui/style.h b/include/rex/ui/style.h
+index 1eb756f..ae003bc 100644
+--- a/include/rex/ui/style.h
++++ b/include/rex/ui/style.h
+@@ -13,6 +13,7 @@
+ #include <array>
+ #include <imgui.h>
+ #include <algorithm>
++#include <string>
+ 
+ #include <rex/math.h>
+ #include <rex/logging/log_category.h>
+@@ -365,6 +366,8 @@ struct Style {
+   ConsoleStyle console;
+   DebugOverlayStyle debug;
+   SettingsStyle settings;
++  /** A TrueType font file for prompts. Empty, or not there, means the built-in font. */
++  std::string prompt_font;
+ };
+ 
+ }  // namespace rex::ui
+diff --git a/include/rex/ui/ui_driver.h b/include/rex/ui/ui_driver.h
+index 907a2eb..5347903 100644
+--- a/include/rex/ui/ui_driver.h
++++ b/include/rex/ui/ui_driver.h
+@@ -145,6 +145,20 @@ class IUIDriver : public IDriver {
+ 
+   virtual std::vector<ui::Monitor> GetDisplays() = 0;
+ 
++  /** Bits of GetPromptButtons. */
++  enum PromptButtons : u32 {
++    kPromptPrevious = 1 << 0,
++    kPromptNext = 1 << 1,
++    kPromptAccept = 1 << 2,
++    /** There is a gamepad. */
++    kPromptGamepad = 1 << 3,
++  };
++
++  /**
++   * Returns what the gamepads hold, as PromptButtons, to answer a prompt with them. UI thread.
++   */
++  virtual u32 GetPromptButtons() { return 0; }
++
+   /**
+    * Lists the host's preferred locales, most preferred first.
+    */
+diff --git a/include/rex/ui/ui_system.h b/include/rex/ui/ui_system.h
+index d78d1a9..697ad69 100644
+--- a/include/rex/ui/ui_system.h
++++ b/include/rex/ui/ui_system.h
+@@ -327,6 +327,9 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
+   virtual void ShowPrompt(ui::PromptConfig config,
+                           MoveOnlyFunction<void(ui::PromptResult)> done) = 0;
+ 
++  /** Whether a prompt is shown or about to be. Any thread. */
++  virtual bool IsPromptShown() const = 0;
++
+   /** Cancels every open prompt. Any thread. */
+   virtual void CancelPrompts() = 0;
+ 
 diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
 index 803ad7d..a99ebdf 100644
 --- a/src/gpu/graphics_system.cpp
@@ -135,7 +208,7 @@ index 803ad7d..a99ebdf 100644
 +
  }  // namespace rex::gpu
 diff --git a/src/gpu/xenos/CMakeLists.txt b/src/gpu/xenos/CMakeLists.txt
-index b888b85..10429e1 100644
+index b888b85..a89ef14 100644
 --- a/src/gpu/xenos/CMakeLists.txt
 +++ b/src/gpu/xenos/CMakeLists.txt
 @@ -5,6 +5,7 @@ set(REXGPU_XENOS_BASE_SOURCES
@@ -146,8 +219,86 @@ index b888b85..10429e1 100644
      draw_state.cpp
      index_conversion.cpp
      primitive_processor.cpp
+@@ -35,6 +36,7 @@ set(REXGPU_XENOS_VULKAN_SOURCES
+     vulkan/builtin_geometry_shader.cpp
+     vulkan/deferred_command_buffer.cpp
+     vulkan/command_processor.cpp
++    vulkan/pass_timer.cpp
+     vulkan/pipeline_cache.cpp
+     vulkan/primitive_processor.cpp
+     vulkan/render_target_cache.cpp
+diff --git a/src/gpu/xenos/draw_extent_estimator.cpp b/src/gpu/xenos/draw_extent_estimator.cpp
+index 3239031..ab060c3 100644
+--- a/src/gpu/xenos/draw_extent_estimator.cpp
++++ b/src/gpu/xenos/draw_extent_estimator.cpp
+@@ -255,7 +255,18 @@ std::optional<DrawExtentEstimator::PixelRectangle> DrawExtentEstimator::Estimate
+ 
+   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+   const bool is_dma = vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA;
+-  if (vgt_draw_initiator.prim_type != xenos::PrimitiveType::kRectangleList ||
++  // One triangle larger than the area that it is cut to, as for the effects on the whole picture.
++  const bool is_triangle =
++      settings_.triangle_overwrites.Get() &&
++      (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kTriangleList ||
++       vgt_draw_initiator.prim_type == xenos::PrimitiveType::kTriangleStrip);
++  if (is_triangle) {
++    const auto mode = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
++    if (mode.poly_mode != xenos::PolygonModeEnable::kDisabled) {
++      return std::nullopt;
++    }
++  }
++  if ((!is_triangle && vgt_draw_initiator.prim_type != xenos::PrimitiveType::kRectangleList) ||
+       vgt_draw_initiator.num_indices != 3 ||
+       (!is_dma && vgt_draw_initiator.source_select != xenos::SourceSelect::kAutoIndex)) {
+     return std::nullopt;
+@@ -413,7 +424,7 @@ std::optional<DrawExtentEstimator::PixelRectangle> DrawExtentEstimator::Estimate
+ 
+   // Legs far apart in length round to the hypotenuse's length, and the host picks the wrong edge.
+   constexpr i64 kMaxLegRatio = 256;
+-  bool is_rectangle = false;
++  bool is_rectangle = is_triangle;
+   for (u32 corner = 0; !is_rectangle && corner < 3; ++corner) {
+     for (u32 j = 0; j < 3; ++j) {
+       const u32 k = 3 - corner - j;
+@@ -460,6 +471,36 @@ std::optional<DrawExtentEstimator::PixelRectangle> DrawExtentEstimator::Estimate
+       return std::nullopt;
+     }
+   }
++  if (is_triangle) {
++    // All the corners of the area have to be inside.
++    const i64 area = i64{fixed[1][0] - fixed[0][0]} * (fixed[2][1] - fixed[0][1]) -
++                     i64{fixed[1][1] - fixed[0][1]} * (fixed[2][0] - fixed[0][0]);
++    // Counterclockwise is negative, as Y points down.
++    const auto mode = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
++    const bool is_front = (area > 0) == (mode.face != 0);
++    if (!area || (is_front ? mode.cull_front : mode.cull_back)) {
++      return std::nullopt;
++    }
++    // Samples of the first row and column may be on the top and left edges, as they are with the
++    // half pixel offset. Those of the last ones are moved out by an eighth of a pixel.
++    const i32 start_inset = whole_pixels ? 0 : 128;
++    const i32 end_inset = whole_pixels ? 0 : 128 - 32;
++    for (u32 corner = 0; corner < 4; ++corner) {
++      const i64 x = corner & 1 ? end[0] * 256 - end_inset : start[0] * 256 + start_inset;
++      const i64 y = corner & 2 ? end[1] * 256 - end_inset : start[1] * 256 + start_inset;
++      for (u32 j = 0; j < 3; ++j) {
++        const auto& a = fixed[j];
++        const auto& b = fixed[(j + 1) % 3];
++        const auto& inner = fixed[(j + 2) % 3];
++        const i64 side = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
++        const bool is_top_left = (a[1] == b[1] && inner[1] > a[1]) ||
++                                 (a[0] == b[0] && inner[0] > a[0]);
++        if (side ? (side > 0) != (area > 0) : !is_top_left) {
++          return std::nullopt;
++        }
++      }
++    }
++  }
+   return PixelRectangle{static_cast<u32>(start[0]), static_cast<u32>(start[1]),
+                         static_cast<u32>(end[0] - start[0]), static_cast<u32>(end[1] - start[1])};
+ }
 diff --git a/src/gpu/xenos/draw_state.cpp b/src/gpu/xenos/draw_state.cpp
-index 4942adb..eae0c35 100644
+index 4942adb..a02e156 100644
 --- a/src/gpu/xenos/draw_state.cpp
 +++ b/src/gpu/xenos/draw_state.cpp
 @@ -19,6 +19,7 @@
@@ -158,54 +309,89 @@ index 4942adb..eae0c35 100644
  #include <rex/xenos/fetch.h>
  #include <rex/xenos/format.h>
  #include <rex/xenos/state.h>
-@@ -136,6 +137,31 @@ D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive
+@@ -136,6 +137,53 @@ D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive
    return bias;
  }
  
-+bool IsPlainPixelState(const Shader& shader, const xenos::RegisterFile& regs) {
++PlainPixelState GetPlainPixelState(const Shader& shader, const xenos::RegisterFile& regs) {
 +  if (regs.Get<xenos::reg::RB_COLORCONTROL>().alpha_to_mask_enable) {
-+    return false;
++    return {};
 +  }
++  PlainPixelState state;
++  state.is_plain = true;
 +  const std::array<u32, 4>& masks = shader.GetTextureMasksByDimension();
-+  u32 textures = 0;
-+  for (size_t i = 0; i < masks.size(); ++i) {
-+    if (i != std::to_underlying(xenos::FetchOpDimension::k2D) && masks[i]) {
-+      return false;
++  for (u32 i = 0; i < masks.size(); ++i) {
++    const auto dimension = static_cast<xenos::FetchOpDimension>(i);
++    u32 textures = masks[i];
++    u32 index;
++    while (rex::bit_scan_forward(textures, &index)) {
++      textures &= ~(UINT32_C(1) << index);
++      const xenos::TextureFetch texture = regs.GetTextureFetch(index);
++      bool same_dimension = false;
++      switch (dimension) {
++        case xenos::FetchOpDimension::k1D:
++          same_dimension = texture.dimension == xenos::DataDimension::k1D ||
++                           texture.dimension == xenos::DataDimension::k2DOrStacked;
++          break;
++        case xenos::FetchOpDimension::k2D:
++          same_dimension = texture.dimension == xenos::DataDimension::k2DOrStacked;
++          break;
++        case xenos::FetchOpDimension::k3DOrStacked:
++          same_dimension = texture.dimension == xenos::DataDimension::k3D;
++          break;
++        case xenos::FetchOpDimension::kCube:
++          same_dimension = texture.dimension == xenos::DataDimension::kCube;
++          break;
++      }
++      constexpr i32 kMaxLODBias = (1 << (kPlainPixelLODBiasBits - 1)) - 1;
++      if (!same_dimension || texture.lod_bias > kMaxLODBias ||
++          texture.lod_bias < -kMaxLODBias ||
++          (texture.dword_0 & fetch::GetTextureCoordinateClampBits(
++                                 dimension == xenos::FetchOpDimension::k3DOrStacked ? 3 : 2))) {
++        return {};
++      }
++      // The num_format of floating-point textures does nothing.
++      if (xenos::SwizzleSigns(texture) || texture.exp_adjust ||
++          (texture.num_format && xenos::FormatInfo::Get(texture.format)->fixed)) {
++        state.odd_values |= UINT32_C(1) << index;
++      }
 +    }
-+    textures |= masks[i];
 +  }
-+  u32 index;
-+  while (rex::bit_scan_forward(textures, &index)) {
-+    textures &= ~(UINT32_C(1) << index);
-+    const xenos::TextureFetch texture = regs.GetTextureFetch(index);
-+    if (xenos::SwizzleSigns(texture) || texture.num_format || texture.exp_adjust ||
-+        texture.lod_bias || texture.dimension != xenos::DataDimension::k2DOrStacked ||
-+        (texture.dword_0 & fetch::GetTextureCoordinateClampBits(2))) {
-+      return false;
-+    }
-+  }
-+  return true;
++  return state;
 +}
 +
  bool IsPixelShaderNeededWithRasterization(const Shader& shader, const xenos::RegisterFile& regs,
                                            bool include_memory_export) {
    REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
 diff --git a/src/gpu/xenos/draw_state.h b/src/gpu/xenos/draw_state.h
-index a0b697b..52e8b1a 100644
+index a0b697b..2459972 100644
 --- a/src/gpu/xenos/draw_state.h
 +++ b/src/gpu/xenos/draw_state.h
-@@ -305,6 +305,15 @@ inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol
+@@ -305,6 +305,28 @@ inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol
           rb_colorcontrol.alpha_to_mask_enable;
  }
  
++/** The LOD bias bits of a texture fetch constant that GetPlainPixelState allows, with the sign. */
++inline constexpr u32 kPlainPixelLODBiasBits = 9;
++
++struct PlainPixelState {
++  bool is_plain = false;
++  /**
++   * The texture fetch constants that aren't plain in what the shader does with the sample: signs,
++   * integer num_format and exponent bias. It still has to read those.
++   */
++  u32 odd_values = 0;
++};
++
 +/**
-+ * Reports whether a pixel shader with 2D textures only can take the state of the draw for constants:
-+ * unsigned textures with a fraction num_format, no exponent or LOD bias and no halfway or border
-+ * clamping, and no alpha to coverage. True for nearly every draw of most titles.
++ * Reports whether a pixel shader can take the state of the draw for constants: no halfway or border
++ * clamping, no alpha to coverage, and other than PlainPixelState::odd_values, unsigned textures with
++ * a fraction num_format and no exponent bias. True for nearly every draw of most titles. The LOD
++ * bias is for the sampler.
 + *
 + * @param shader Pixel shader with analyzed ucode.
 + */
-+REX_GPU_XENOS_API bool IsPlainPixelState(const Shader& shader, const xenos::RegisterFile& regs);
++REX_GPU_XENOS_API PlainPixelState GetPlainPixelState(const Shader& shader, const xenos::RegisterFile& regs);
 +
  /**
   * Reports whether the pixel shader is needed. Callers check IsRasterizationPotentiallyDone first.
@@ -1617,6 +1803,34 @@ index 22c1d76..fa93630 100644
    /**
     * Appends a header and room for its arguments.
     *
+diff --git a/src/gpu/xenos/host/vulkan/memory_meter.h b/src/gpu/xenos/host/vulkan/memory_meter.h
+new file mode 100644
+index 0000000..09c46ab
+--- /dev/null
++++ b/src/gpu/xenos/host/vulkan/memory_meter.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include <atomic>
++
++#include <rex/types.h>
++
++namespace rex::gpu::vulkan {
++
++/** Bytes of host GPU memory by use, for the log and for limits on what is in flight. */
++struct MemoryMeter {
++  /** Pages of all upload buffer pools. */
++  std::atomic<u64> upload_pages{0};
++  /** Buffers and images with memory of their own, ever created. */
++  std::atomic<u64> objects_created{0};
++};
++
++inline MemoryMeter& GetMemoryMeter() {
++  static MemoryMeter meter;
++  return meter;
++}
++
++}  // namespace rex::gpu::vulkan
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
 index 669b8ef..4a4e77b 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
@@ -1717,11 +1931,56 @@ index d2f5437..58660a7 100644
    REX_VK_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
    REX_VK_LOAD_LOADER_FUNCTION(vkDestroyInstance);
  #undef REX_VK_LOAD_LOADER_FUNCTION
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_objects.cpp b/src/gpu/xenos/host/vulkan/vulkan_objects.cpp
+index fadab37..cda4de1 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_objects.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_objects.cpp
+@@ -16,6 +16,7 @@
+ #include <rex/platform/file.h>
+ #include <rex/assert.h>
+ #include <rex/math.h>
++#include "gpu/xenos/host/vulkan/memory_meter.h"
+ #include "gpu/xenos/host/vulkan/vulkan_device.h"
+ #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+ 
+@@ -94,6 +95,7 @@ bool CreateDedicatedAllocationBuffer(const VulkanDevice* const vulkan_device,
+     memory_dedicated_allocate_info.image = VK_NULL_HANDLE;
+     memory_dedicated_allocate_info.buffer = buffer;
+   }
++  GetMemoryMeter().objects_created += memory_allocate_info.allocationSize;
+   VkDeviceMemory memory;
+   if (dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory) != VK_SUCCESS) {
+     dfn.vkDestroyBuffer(device, buffer, nullptr);
+@@ -153,6 +155,7 @@ bool CreateDedicatedAllocationImage(const VulkanDevice* const vulkan_device,
+     memory_dedicated_allocate_info.image = image;
+     memory_dedicated_allocate_info.buffer = VK_NULL_HANDLE;
+   }
++  GetMemoryMeter().objects_created += memory_allocate_info.allocationSize;
+   VkDeviceMemory memory;
+   if (dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &memory) != VK_SUCCESS) {
+     dfn.vkDestroyImage(device, image, nullptr);
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_settings.h b/src/gpu/xenos/host/vulkan/vulkan_settings.h
-index 96941f0..7db0713 100644
+index 96941f0..c258274 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_settings.h
 +++ b/src/gpu/xenos/host/vulkan/vulkan_settings.h
-@@ -55,6 +55,23 @@ class VulkanSettings : public SettingOwner {
+@@ -32,6 +32,16 @@ class VulkanSettings : public SettingOwner {
+   REX_SETTING(bool, async_skip_incomplete_frames, true,
+               "Skip presenting frames that skipped draws whose pipelines were still being "
+               "created");
++  REX_SETTING(i32, max_held_frames, 0,
++              "Show an incomplete frame after this many were skipped in a row, 0 to wait for the "
++              "pipelines however long it takes. A title with long effects seems to freeze otherwise",
++              Range{0, 1000});
++  REX_SETTING(bool, hold_frames_for_gbuffer, true,
++              "Also skip frames without a draw to 3 or more color targets. Off, the object that it "
++              "belongs to appears a few frames late, and the picture does not stand still");
++  REX_SETTING(i32, frame_rate_limit, 0,
++              "Most frames per second, evenly spaced, 0 for no limit. For titles that run on their "
++              "own clock", Range{0, 1000});
+   REX_SETTING(bool, submit_on_primary_buffer_end, true,
+               "Submit command buffer when PM4 primary buffer ends");
+   REX_SETTING(bool, dynamic_rendering, true,
+@@ -55,6 +65,41 @@ class VulkanSettings : public SettingOwner {
    REX_SETTING(std::string, render_target_path, "",
                "Render target implementation path. When empty, the driver uses host framebuffers",
                Allowed("", "fbo", "fsi"), kInitOnly);
@@ -1735,6 +1994,24 @@ index 96941f0..7db0713 100644
 +              "Find on the CPU which triangles of small draws can touch a pixel, skip the draws that "
 +              "have none and join the others when nothing changes between them. Saves much on GPUs "
 +              "where each draw is expensive");
++  REX_SETTING(bool, late_memexport_readback, false,
++              "Copy shader memexport writes to guest memory once the GPU has finished them, never "
++              "waiting for it. For titles that only the GPU reads the results of, such as textures "
++              "it tiles");
++  REX_SETTING(bool, separate_signed_textures, false,
++              "Use an image of its own for textures read as signed numbers instead of a second view. "
++              "Turnip stores images with such a view without tiling and compression",
++              kRequiresRestart);
++  REX_SETTING(i32, time_passes_seconds, 0,
++              "Seconds between frames whose passes are timed on the GPU for the log, 0 for none",
++              Range{0, 3600}, kRequiresRestart);
++  REX_SETTING(i32, draws_per_submission, 0,
++              "Hand the work to the GPU after a resolve once this many draws are recorded, so that "
++              "it runs alongside the CPU emulation. 0 to submit at the end of the primary buffer",
++              Range{0, 100000});
++  REX_SETTING(bool, join_textures, true,
++              "With join_draws, also join neighbors that differ in their textures, which saves CPU "
++              "time but costs the GPU some in the pixel shaders");
 +  REX_SETTING(bool, join_draws, true,
 +              "With cpu_visibility, make one draw of neighbors that differ in their vertex shader "
 +              "constants or vertex buffers only, and draw the solid parts of a group of objects "
@@ -1745,10 +2022,63 @@ index 96941f0..7db0713 100644
    REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
    REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,
                "Require geometryShader support, disable to allow the fallback primitive emulation "
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.cpp b/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.cpp
+index 1a8d5c0..fb75a15 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
++#include "gpu/xenos/host/vulkan/memory_meter.h"
+ #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+ #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+ 
+@@ -157,7 +158,10 @@ std::unique_ptr<GraphicsUploadBufferPool::Page> VulkanUploadBufferPool::CreatePa
+     return nullptr;
+   }
+ 
+-  return std::make_unique<VulkanPage>(vulkan_device_, buffer, memory, mapping);
++  GetMemoryMeter().upload_pages += allocation_size_;
++  auto page = std::make_unique<VulkanPage>(vulkan_device_, buffer, memory, mapping);
++  page->size = allocation_size_;
++  return page;
+ }
+ 
+ void VulkanUploadBufferPool::FlushPageWrites(Page* page, size_t offset, size_t size) {
+@@ -169,6 +173,7 @@ void VulkanUploadBufferPool::FlushPageWrites(Page* page, size_t offset, size_t s
+ VulkanUploadBufferPool::VulkanPage::~VulkanPage() {
+   const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+   const VkDevice device = vulkan_device->GetDevice();
++  GetMemoryMeter().upload_pages -= size;
+   dfn.vkDestroyBuffer(device, buffer, nullptr);
+   // Freeing the memory unmaps it implicitly.
+   dfn.vkFreeMemory(device, memory, nullptr);
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h b/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h
+index 00237b4..42465fe 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h
+@@ -61,6 +61,7 @@ class VulkanUploadBufferPool : public GraphicsUploadBufferPool {
+     VkBuffer buffer;
+     VkDeviceMemory memory;
+     void* mapping;
++    VkDeviceSize size = 0;
+   };
+ 
+   const VulkanDevice* vulkan_device_;
 diff --git a/src/gpu/xenos/pipeline/render_target/cache.cpp b/src/gpu/xenos/pipeline/render_target/cache.cpp
-index cf6ac95..aafb326 100644
+index cf6ac95..feef7ee 100644
 --- a/src/gpu/xenos/pipeline/render_target/cache.cpp
 +++ b/src/gpu/xenos/pipeline/render_target/cache.cpp
+@@ -303,7 +303,7 @@ u32 GetOverwrittenRenderTargets(const xenos::RegisterFile& regs,
+     return 0;
+   }
+   if (pixel_shader &&
+-      (pixel_shader->DoesKillPixels() || pixel_shader->IsDepthWritten() ||
++      (pixel_shader->DoesKillPixels() ||
+        draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
+     return 0;
+   }
 @@ -405,6 +405,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
    const xenos::RegisterFile& regs = GetRegisterFile();
    bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
@@ -1767,6 +2097,71 @@ index cf6ac95..aafb326 100644
    std::pair<u32, u32> edram_bases_sorted[1 + xenos::kMaxColorRenderTargets];
    u32 edram_bases_sorted_count = 0;
    rts_remaining = depth_and_color_rts_used_bits;
+@@ -626,6 +630,11 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+     overwritten_rts &= ~kOverwrittenDepthStencil;
+   }
+   std::optional<Transfer::Rectangle> overwritten_area;
++  // Every tile that the draw touches, as columns and rows of 32bpp tiles, end exclusive.
++  struct TileArea {
++    u32 left, top, right, bottom;
++  };
++  std::optional<TileArea> touched_tiles;
+   bool is_area_estimated = false;
+ 
+   for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
+@@ -642,6 +651,23 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+         is_area_estimated = true;
+         if (const auto covered = draw_extent_estimator_.EstimateCoveredRectangle(
+                 vertex_shader, IsDrawResolutionScaled(), shared_memory_)) {
++          if (settings_.rectangle_tile_ownership.Get() && !IsDrawResolutionScaled()) {
++            // With MSAA, pixels at the edges may be covered in part.
++            const u32 edge = msaa_samples == xenos::MSAASamples::k1X ? 0 : 1;
++            const u32 samples_y_log2 =
++                static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X);
++            const auto tiles = [](u32 begin, u32 end, u32 samples_log2, u32 tile) {
++              return std::pair{(begin << samples_log2) / tile,
++                               ((end << samples_log2) + tile - 1) / tile};
++            };
++            const auto [left, right] =
++                tiles(covered->x - std::min(covered->x, edge), covered->x + covered->width + edge,
++                      msaa_samples_x_log2, xenos::kEDRAMTileWidthSamples);
++            const auto [top, bottom] =
++                tiles(covered->y - std::min(covered->y, edge), covered->y + covered->height + edge,
++                      samples_y_log2, xenos::kEDRAMTileHeightSamples);
++            touched_tiles = TileArea{left, top, std::min(right, pitch_tiles_at_32bpp), bottom};
++          }
+           // The host depth store works on whole 8x8 pixel blocks, so the area shrinks to them.
+           constexpr u32 kAlignment = xenos::kResolveAlignmentPixels;
+           const u32 left = rex::RoundUpPow2(covered->x, kAlignment);
+@@ -663,6 +689,28 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
+     if (!interlock_barrier_only && !rt_key.is_depth) {
+       CollectStencilRestores(rt_key.base_tiles, rt_lengths_tiles[i]);
+     }
++    if (touched_tiles && !interlock_barrier_only && touched_tiles->left < touched_tiles->right) {
++      const TileArea& area = *touched_tiles;
++      const u32 is_64bpp = (rts_are_64bpp >> rt_bit_index) & 1;
++      const u32 touched_count = (area.right - area.left) * (area.bottom - area.top) << is_64bpp;
++      if (touched_count * 2 <= rt_lengths_tiles[i]) {
++        // The other tiles keep their owner, so nothing has to be copied for them.
++        const u32 row_tiles = pitch_tiles_at_32bpp << is_64bpp;
++        const u32 left = area.left << is_64bpp;
++        for (u32 row = area.top; row < area.bottom; ++row) {
++          const u32 start = row * row_tiles + left;
++          if (start >= rt_lengths_tiles[i]) {
++            break;
++          }
++          last_update_transfer_skipped_ |= ChangeOwnership(
++              rt_key, start,
++              std::min((area.right - area.left) << is_64bpp, rt_lengths_tiles[i] - start),
++              &last_update_transfers_[rt_bit_index], stencil_used,
++              is_overwritten ? cutout : nullptr, is_stencil_overwritten ? cutout : nullptr);
++        }
++        continue;
++      }
++    }
+     last_update_transfer_skipped_ |= ChangeOwnership(
+         rt_key, 0, rt_lengths_tiles[i],
+         interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index], stencil_used,
 diff --git a/src/gpu/xenos/pipeline/render_target/cache.h b/src/gpu/xenos/pipeline/render_target/cache.h
 index 33dffff..22676f9 100644
 --- a/src/gpu/xenos/pipeline/render_target/cache.h
@@ -1791,8 +2186,56 @@ index 33dffff..22676f9 100644
    RenderTarget* last_update_used_render_targets_[1 + xenos::kMaxColorRenderTargets] = {};
    /**
     * Render targets of the last successful update or earlier ones, unless a different or new one
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_builder.cpp b/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+index 5a4de27..020ade3 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+@@ -53,14 +53,18 @@ spv::Id SPIRVBuilder::CreateQuadOp(spv::Op op_code, spv::Id type_id, spv::Id ope
+ spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_id,
+                                                  spv::Id operand) {
+   spv::Id result = createUnaryOp(op_code, type_id, operand);
+-  addDecoration(result, spv::Decoration::NoContraction);
++  if (!allow_contraction_) {
++    addDecoration(result, spv::Decoration::NoContraction);
++  }
+   return result;
+ }
+ 
+ spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
+                                                spv::Id operand2) {
+   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
+-  addDecoration(result, spv::Decoration::NoContraction);
++  if (!allow_contraction_) {
++    addDecoration(result, spv::Decoration::NoContraction);
++  }
+   return result;
+ }
+ 
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_builder.h b/src/gpu/xenos/pipeline/shader/spirv_builder.h
+index 329b5ea..67d1bce 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_builder.h
++++ b/src/gpu/xenos/pipeline/shader/spirv_builder.h
+@@ -34,6 +34,9 @@ class SPIRVBuilder : public spv::Builder {
+ 
+   using spv::Builder::createSelectionMerge;
+ 
++  /** Whether the CreateNoContraction functions let the host fuse multiplications and additions. */
++  void SetAllowContraction(bool allow) { allow_contraction_ = allow; }
++
+   /**
+    * Appends an OpAccessChain whose result type follows from the base and the offsets.
+    *
+@@ -147,6 +150,8 @@ class SPIRVBuilder : public spv::Builder {
+ 
+     Branch current_branch_ = Branch::kSelection;
+   };
++
++  bool allow_contraction_ = false;
+ };
+ 
+ }  // namespace rex::gpu
 diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
-index 02b843e..eb10cd3 100644
+index 02b843e..09d3c4d 100644
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
 @@ -140,6 +140,10 @@ void SPIRVShaderTranslator::Reset() {
@@ -1806,7 +2249,23 @@ index 02b843e..eb10cd3 100644
  
    input_vertex_index_ = spv::NoResult;
    input_primitive_id_ = spv::NoResult;
-@@ -376,8 +380,13 @@ void SPIRVShaderTranslator::StartTranslation() {
+@@ -191,6 +195,7 @@ void SPIRVShaderTranslator::Reset() {
+   main_switch_op_.reset();
+   main_switch_next_pc_phi_operands_.clear();
+   main_loop_exit_ = nullptr;
++  var_main_loop_passes_ = spv::NoResult;
+ 
+   cf_exec_conditional_merge_ = nullptr;
+   cf_instruction_predicate_merge_ = nullptr;
+@@ -205,6 +210,7 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
+ void SPIRVShaderTranslator::StartTranslation() {
+   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
+                                             nullptr);
++  builder_->SetAllowContraction(UsesFastPixelMath());
+ 
+   builder_->addCapability(IsSPIRVTessEvalShader() ? spv::Capability::Tessellation
+                                                   : spv::Capability::Shader);
+@@ -376,8 +382,13 @@ void SPIRVShaderTranslator::StartTranslation() {
    bool memexport_used = IsMemoryExportUsed();
  
    if (!is_depth_only_fragment_shader_) {
@@ -1820,7 +2279,7 @@ index 02b843e..eb10cd3 100644
        id_vector_temp_.clear();
        id_vector_temp_.push_back(builder_->makeArrayType(
            type_float4, builder_->makeUintConstant(float_constant_count), sizeof(f32) * 4));
-@@ -432,7 +441,11 @@ void SPIRVShaderTranslator::StartTranslation() {
+@@ -432,7 +443,11 @@ void SPIRVShaderTranslator::StartTranslation() {
      // 32 x 6 uints packed in std140 as 4 component vectors.
      id_vector_temp_.clear();
      id_vector_temp_.push_back(builder_->makeArrayType(
@@ -1833,7 +2292,62 @@ index 02b843e..eb10cd3 100644
      builder_->addDecoration(id_vector_temp_.back(), spv::Decoration::ArrayStride, sizeof(u32) * 4);
      spv::Id type_fetch_constants =
          builder_->makeStructType(id_vector_temp_, {}, "XeFetchConstants");
-@@ -1367,6 +1380,31 @@ void SPIRVShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstructio
+@@ -509,6 +524,11 @@ void SPIRVShaderTranslator::StartTranslation() {
+     var_main_loop_count_ =
+         builder_->createVariable(spv::NoPrecision, spv::StorageClass::Function, type_uint4,
+                                  "xe_var_loop_count", const_uint4_0_);
++    if (GetCurrentShader().GetConstantRegisterMap().loop_bitmap) {
++      var_main_loop_passes_ =
++          builder_->createVariable(spv::NoPrecision, spv::StorageClass::Function, type_uint,
++                                   "xe_var_loop_passes", const_uint_0_);
++    }
+     var_main_address_register_ =
+         builder_->createVariable(spv::NoPrecision, spv::StorageClass::Function, type_int,
+                                  "xe_var_address_register", const_int_0_);
+@@ -699,12 +719,32 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+         main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(-1));
+       }
+       std::unique_ptr<spv::Instruction> main_loop_pc_next_op = std::make_unique<spv::Instruction>(
+-          main_loop_pc_next_, type_int,
++          var_main_loop_passes_ != spv::NoResult ? builder_->getUniqueId() : main_loop_pc_next_,
++          type_int,
+           main_switch_next_pc_phi_operands_.size() >= 2 ? spv::Op::OpPhi : spv::Op::OpCopyObject);
+       for (spv::Id operand : main_switch_next_pc_phi_operands_) {
+         main_loop_pc_next_op->addIdOperand(operand);
+       }
++      const spv::Id wanted_pc = main_loop_pc_next_op->getResultId();
+       builder_->getBuildPoint()->addInstruction(std::move(main_loop_pc_next_op));
++      if (var_main_loop_passes_ != spv::NoResult) {
++        // A loop that never ends stops the GPU, and on a phone the whole screen with it. No title
++        // needs this many passes, so past them the program counter leaves the switch.
++        constexpr unsigned int kMaxPasses = 4096;
++        const spv::Id passes = builder_->createBinOp(
++            spv::Op::OpIAdd, type_uint,
++            builder_->createLoad(var_main_loop_passes_, spv::NoPrecision),
++            builder_->makeUintConstant(1));
++        builder_->createStore(passes, var_main_loop_passes_);
++        const spv::Id may_continue = builder_->createBinOp(
++            spv::Op::OpULessThan, type_bool, passes, builder_->makeUintConstant(kMaxPasses));
++        auto next_pc = std::make_unique<spv::Instruction>(main_loop_pc_next_, type_int,
++                                                          spv::Op::OpSelect);
++        next_pc->addIdOperand(may_continue);
++        next_pc->addIdOperand(wanted_pc);
++        next_pc->addIdOperand(builder_->makeIntConstant(-1));
++        builder_->getBuildPoint()->addInstruction(std::move(next_pc));
++      }
+     }
+     builder_->createBranch(false, main_loop_header_);
+ 
+@@ -1264,7 +1304,7 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
+     builder_->addCapability(spv::Capability::DenormFlushToZero);
+     builder_->addExecutionMode(function_main_, spv::ExecutionMode::DenormFlushToZero, 32);
+   }
+-  if (features_.signed_zero_inf_nan_preserve_float32) {
++  if (features_.signed_zero_inf_nan_preserve_float32 && !UsesFastPixelMath()) {
+     builder_->addCapability(spv::Capability::SignedZeroInfNanPreserve);
+     builder_->addExecutionMode(function_main_, spv::ExecutionMode::SignedZeroInfNanPreserve, 32);
+   }
+@@ -1367,6 +1407,31 @@ void SPIRVShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstructio
    UpdateExecConditionals(instr.type, instr.bool_constant_index, instr.condition);
  }
  
@@ -1865,7 +2379,7 @@ index 02b843e..eb10cd3 100644
  void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) {
    CloseExecConditionals();
  
-@@ -1378,10 +1416,7 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
+@@ -1378,10 +1443,7 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
        builder_->makeIntConstant(static_cast<int>(instr.loop_constant_index >> 2)));
    id_vector_temp_.push_back(
        builder_->makeIntConstant(static_cast<int>(instr.loop_constant_index & 3)));
@@ -1877,7 +2391,7 @@ index 02b843e..eb10cd3 100644
  
    spv::Id const_int_8 = builder_->makeIntConstant(8);
  
-@@ -1501,10 +1536,7 @@ void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruc
+@@ -1501,10 +1563,7 @@ void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruc
        builder_->makeIntConstant(static_cast<int>(instr.loop_constant_index >> 2)));
    id_vector_temp_.push_back(
        builder_->makeIntConstant(static_cast<int>(instr.loop_constant_index & 3)));
@@ -1889,7 +2403,7 @@ index 02b843e..eb10cd3 100644
    spv::Id address_relative_old =
        builder_->createCompositeExtract(address_relative_stack_old, type_int, 0);
    builder_->createStore(
-@@ -1813,6 +1845,15 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
+@@ -1813,6 +1872,15 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
      }
    }
  
@@ -1905,7 +2419,7 @@ index 02b843e..eb10cd3 100644
    u32 clip_distance_count = shader_modification.GetVertexClipDistanceCount();
    u32 cull_distance_count = shader_modification.GetVertexCullDistanceCount();
    std::vector<spv::Id> struct_per_vertex_members;
-@@ -2053,6 +2094,27 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
+@@ -2053,6 +2121,27 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
          vertex_index =
              builder_->createUnaryOp(spv::Op::OpBitcast, type_uint,
                                      builder_->createLoad(input_vertex_index_, spv::NoPrecision));
@@ -1933,7 +2447,7 @@ index 02b843e..eb10cd3 100644
        }
        if (IsSPIRVVertexShader()) {
          id_vector_temp_.clear();
-@@ -3022,6 +3084,18 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
+@@ -3022,6 +3111,18 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
        main_interface_.push_back(interpolator);
        ++input_location;
      }
@@ -1952,7 +2466,7 @@ index 02b843e..eb10cd3 100644
    }
  
    bool float24_depth_conversion = IsWritingFloat24Depth();
-@@ -3029,7 +3103,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
+@@ -3029,7 +3130,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
        float24_depth_conversion && !GetCurrentShader().IsDepthWritten();
    bool alpha_to_coverage_possible = !is_depth_only_fragment_shader_ &&
                                      GetCurrentShader().IsColorTargetWritten(0) &&
@@ -1961,7 +2475,7 @@ index 02b843e..eb10cd3 100644
  
    bool memexport_resolution_scaled = GetCurrentShader().GetMemExportEMWritten() &&
                                       (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
-@@ -3132,6 +3206,14 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
+@@ -3132,6 +3233,14 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
  }
  
  void SPIRVShaderTranslator::StartFragmentShaderInMain() {
@@ -1976,7 +2490,7 @@ index 02b843e..eb10cd3 100644
    if (GetCurrentShader().DoesKillPixels()) {
      if (features_.demote_to_helper_invocation) {
        builder_->addExtension("SPV_EXT_demote_to_helper_invocation");
-@@ -3492,10 +3574,7 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
+@@ -3492,10 +3601,7 @@ void SPIRVShaderTranslator::UpdateExecConditionals(ParsedExecInstruction::Type t
          builder_->makeIntConstant(static_cast<int>(bool_constant_index >> 7)));
      id_vector_temp_.push_back(
          builder_->makeIntConstant(static_cast<int>((bool_constant_index >> 5) & 3)));
@@ -1988,7 +2502,7 @@ index 02b843e..eb10cd3 100644
      condition_id = builder_->createBinOp(
          spv::Op::OpINotEqual, type_bool,
          builder_->createBinOp(
-@@ -3644,6 +3723,7 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
+@@ -3644,6 +3750,7 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
            type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin,
            builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, index),
            builder_->makeUintConstant(Shader::ConstantRegisterMap::kOutOfRangeFloatConstant));
@@ -1996,7 +2510,7 @@ index 02b843e..eb10cd3 100644
      }
    }
    spv::Id vec4_pointer = spv::NoResult;
-@@ -3659,6 +3739,9 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
+@@ -3659,6 +3766,9 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
        REX_ASSERT(uniform_float_constants_ != spv::NoResult);
        id_vector_inner_temp_.clear();
        id_vector_inner_temp_.push_back(const_int_0_);
@@ -2007,7 +2521,7 @@ index 02b843e..eb10cd3 100644
        vec4_pointer = builder_->CreateAccessChain(spv::StorageClass::Uniform,
                                                   uniform_float_constants_, id_vector_inner_temp_);
 diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator.h b/src/gpu/xenos/pipeline/shader/spirv_translator.h
-index 1be79e0..1bbdc07 100644
+index 1be79e0..d869b6e 100644
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator.h
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator.h
 @@ -11,6 +11,7 @@
@@ -2047,7 +2561,7 @@ index 1be79e0..1bbdc07 100644
       * it, on incompatible layout changes.
       */
 -    static constexpr u32 kVersion = 17;
-+    static constexpr u32 kVersion = 21;
++    static constexpr u32 kVersion = 23;
  
      // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
      enum class DepthStencilMode : u32 {
@@ -2073,7 +2587,7 @@ index 1be79e0..1bbdc07 100644
 -      DepthStencilMode depth_stencil_mode : 3;
 +      DepthStencilMode depth_stencil_mode : 2;
 +      /**
-+       * Host render targets only. The draw has the plain state of draw_state::IsPlainPixelState, so
++       * Host render targets only. The draw has the plain state of draw_state::GetPlainPixelState, so
 +       * the shader takes it for constants. The host compiler then drops the paths of the others,
 +       * which are most of a small shader, and the derivatives come from the sampler.
 +       */
@@ -2081,7 +2595,7 @@ index 1be79e0..1bbdc07 100644
        /**
         * Host render targets, a bit per render target, from
         * draw_state::GetMinMaxSourceAlphaPremultiplyMasks.
-@@ -165,6 +199,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+@@ -165,6 +199,52 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
      }
  
@@ -2095,16 +2609,66 @@ index 1be79e0..1bbdc07 100644
 +    }
 +    void SetPixelTextureSlots() { pixel.param_gen_interpolator = 1; }
 +
++    /**
++     * draw_state::PlainPixelState::odd_values of a plain_state shader, or all if there is no room
++     * for them. In the centroid bits of interpolators that the shader doesn't use, with the last one
++     * set. Shaders with one or two interpolators, such as those for the whole picture, have a bit
++     * for each of the first 13 fetch constants, and the others the index of a single one.
++     */
++    u32 GetPixelOddTextures() const {
++      const u32 centroid = pixel.interpolators_centroid;
++      if (!pixel.plain_state || !CanHavePixelOddTextures() || !(centroid & kOddTexturesFlag)) {
++        return 0;
++      }
++      if (pixel.interpolator_mask <= 0b11) {
++        const u32 textures = (centroid & ~kOddTexturesFlag) >> 2;
++        return textures == kOddTexturesMask ? UINT32_MAX : textures;
++      }
++      const u32 index = (centroid & ~kOddTexturesFlag) >> kOddTextureIndexShift;
++      return index == 0b11111 ? UINT32_MAX : UINT32_C(1) << index;
++    }
++    bool CanHavePixelOddTextures() const {
++      return !(pixel.interpolator_mask >> kOddTextureIndexShift);
++    }
++    void SetPixelOddTextures(u32 textures) {
++      u32 spare = kOddTexturesFlag;
++      if (pixel.interpolator_mask <= 0b11) {
++        spare |= (textures & ~kOddTexturesMask ? kOddTexturesMask : textures) << 2;
++      } else {
++        spare |= (std::has_single_bit(textures) ? static_cast<u32>(std::countr_zero(textures))
++                                                : 0b11111)
++                 << kOddTextureIndexShift;
++      }
++      pixel.interpolators_centroid |= spare;
++    }
++    static constexpr u32 kOddTexturesFlag = UINT32_C(1) << (xenos::kMaxInterpolators - 1);
++    static constexpr u32 kOddTexturesMask = (UINT32_C(1) << (xenos::kMaxInterpolators - 3)) - 1;
++    static constexpr u32 kOddTextureIndexShift = xenos::kMaxInterpolators - 6;
++
      /** On host render targets, draw_state::Alpha2BitOutputs::targets. */
      u32 GetAlpha2BitTargets() const {
        return pixel.premultiply_source_alpha_fixed16_scaled &
-@@ -769,6 +813,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+@@ -539,6 +619,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+    * shader reads keeps the coordinate cut with both values. kFast by default.
+    */
+   void SetTextureFetch(MathAccuracy accuracy) { texture_fetch_ = accuracy; }
++  /** XenosSettings::fast_pixel_math. */
++  void SetFastPixelMath(bool enabled) { fast_pixel_math_ = enabled; }
+   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
+     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
+       return 0;
+@@ -769,6 +851,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                          Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
    }
  
 +  bool IsPlainState() const {
 +    return IsPixelShader() && !edram_fragment_shader_interlock_ &&
 +           GetSPIRVShaderModification().pixel.plain_state;
++  }
++  /** IsPlainState, and the samples of the texture are fractions that need nothing done to them. */
++  bool HasPlainValues(u32 fetch_constant_index) const {
++    return IsPlainState() &&
++           !((GetSPIRVShaderModification().GetPixelOddTextures() >> fetch_constant_index) & 1);
 +  }
 +  bool HasPixelTextureSlots() const {
 +    return IsPixelShader() && !edram_fragment_shader_interlock_ &&
@@ -2113,7 +2677,15 @@ index 1be79e0..1bbdc07 100644
    bool IsExecutionModeEarlyFragmentTests() const {
      return IsPixelShader() &&
             GetSPIRVShaderModification().pixel.depth_stencil_mode ==
-@@ -1099,6 +1151,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+@@ -983,6 +1078,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+   bool UsesExactVertexMath() const {
+     return vertex_math_ == MathAccuracy::kExact && IsVertexShader();
+   }
++  bool UsesFastPixelMath() const { return fast_pixel_math_ && IsPixelShader(); }
+   /**
+    * Returns the value a compare reads for a float or a float vector. Where UsesExactVertexMath is
+    * true, a denormal reads as a zero of its sign, as on the console, with the steps of
+@@ -1099,6 +1195,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     *
     * @param is_signed True for the signed texture version.
     */
@@ -2126,7 +2698,16 @@ index 1be79e0..1bbdc07 100644
    size_t FindOrAddTextureBinding(u32 fetch_constant, xenos::FetchOpDimension dimension,
                                   bool is_signed);
    /**
-@@ -1575,6 +1633,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+@@ -1124,7 +1226,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+                      spv::ImageOperandsMask image_operands_mask, spv::Id image_unsigned,
+                      spv::Id image_signed, spv::Id sampler, spv::Id is_any_unsigned,
+                      spv::Id is_any_signed, spv::Id& result_unsigned_out,
+-                     spv::Id& result_signed_out);
++                     spv::Id& result_signed_out, bool plain_values);
+   /**
+    * Returns the LOD queried with texture_parameters set up except for the sampler. The result is a
+    * SPIR-V ID.
+@@ -1575,8 +1677,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    std::vector<spv::Id> main_interface_;
    spv::Function* function_main_;
    spv::Id main_system_constant_flags_;
@@ -2138,9 +2719,144 @@ index 1be79e0..1bbdc07 100644
 +  spv::Id main_texture_slot_;
    spv::Id var_main_predicate_;
    spv::Id var_main_loop_count_;
++  /** uint, passes through the main loop. Only in shaders with loops, NoResult in others. */
++  spv::Id var_main_loop_passes_;
    spv::Id var_main_loop_address_;
+   /** int4 return addresses of the calls in progress, created by the first call or return. */
+   spv::Id var_main_call_return_addresses_;
+@@ -1598,6 +1708,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
+   MathAccuracy vertex_math_ = MathAccuracy::kFast;
+   /** Set by SetTextureFetch. */
+   MathAccuracy texture_fetch_ = MathAccuracy::kFast;
++  /** Set by SetFastPixelMath. */
++  bool fast_pixel_math_ = false;
+   spv::Id var_main_memexport_address_;
+   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
+   /** uint bit field of the eM# elements written by the invocation since the last memory write. */
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+index ed9d857..14f0718 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+@@ -71,6 +71,10 @@ GLSLstd450 GetScalarBuiltin(xenos::ucode::AluScalarOpcode opcode) {
+ 
+ spv::Id SPIRVShaderTranslator::ZeroIfAnyOperandIsZero(spv::Id value, spv::Id operand_0_abs,
+                                                       spv::Id operand_1_abs) {
++  if (UsesFastPixelMath()) {
++    // ReduceFloatPrecision leaves no infinities, of which the product with zero isn't zero.
++    return value;
++  }
+   StartNewBlockIfTerminated();
+   u32 num_components = builder_->getNumComponents(value);
+   REX_ASSERT(builder_->getNumComponents(operand_0_abs) == num_components);
+@@ -310,7 +314,9 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
+       }
+       spv::Id result = ALUMultiply(multiplicands[0], multiplicands[1]);
+       u32 multiplicands_different =
+-          used_result_components &
++          UsesFastPixelMath()
++              ? 0
++              : used_result_components &
+           ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
+       if (multiplicands_different) {
+         spv::Id different_operands[2] = {multiplicands[0], multiplicands[1]};
+@@ -452,6 +458,13 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
+       if (!identical) {
+         REX_ASSERT(static_cast<u32>(builder_->getNumComponents(operand_0_per_component)) ==
+                    used_result_component_count);
++        if (UsesFastPixelMath()) {
++          return builder_->CreateBinBuiltinCall(
++              result_type, ext_inst_glsl_std_450_,
++              instr.vector_opcode == xenos::ucode::AluVectorOpcode::kMin ? GLSLstd450NMin
++                                                                         : GLSLstd450NMax,
++              operand_0_per_component, operand_1);
++        }
+         return builder_->createTriOp(spv::Op::OpSelect, result_type,
+                                      ALUCompare(op, operand_0_per_component, operand_1),
+                                      operand_0_per_component, operand_1);
+@@ -892,6 +905,15 @@ spv::Id SPIRVShaderTranslator::ReduceFloatPrecision(spv::Id value, u32 mantissa_
+   // follow the host float controls.
+   REX_ASSERT(mantissa_bits > 0 && mantissa_bits < 23);
+   StartNewBlockIfTerminated();
++  if (UsesFastPixelMath()) {
++    // The products of two of the limits are finite. NaN becomes the lower limit.
++    constexpr f32 kLimit = 9223372036854775808.0f;
++    return builder_->CreateBinBuiltinCall(
++        type_float, ext_inst_glsl_std_450_, GLSLstd450NMin,
++        builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450NMax, value,
++                                       builder_->makeFloatConstant(-kLimit)),
++        builder_->makeFloatConstant(kLimit));
++  }
+   spv::Id value_bits = builder_->createUnaryOp(spv::Op::OpBitcast, type_uint, value);
+   const u32 truncate_bits = 23 - mantissa_bits;
+   // The sign, the exponent and the mantissa bits that are kept.
+@@ -1085,6 +1107,13 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
+       if (a == b) {
+         return a;
+       }
++      if (UsesFastPixelMath()) {
++        return builder_->CreateBinBuiltinCall(
++            type_float, ext_inst_glsl_std_450_,
++            instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kMins ? GLSLstd450NMin
++                                                                        : GLSLstd450NMax,
++            a, b);
++      }
+       if (compare_a == spv::NoResult) {
+         compare_a = ALUFlushCompareOperand(a);
+       }
+@@ -1134,6 +1163,9 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
+           type_float, ext_inst_glsl_std_450_, GLSLstd450Log2,
+           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
+       result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      if (UsesFastPixelMath()) {
++        return result;
++      }
+       return builder_->createTriOp(spv::Op::OpSelect, type_float,
+                                    builder_->createBinOp(spv::Op::OpFOrdEqual, type_bool, result,
+                                                          builder_->makeFloatConstant(-INFINITY)),
+@@ -1144,6 +1176,9 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
+           spv::Op::OpFDiv, type_float, const_float_1,
+           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
+       result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      if (UsesFastPixelMath()) {
++        return result;
++      }
+       result = builder_->createTriOp(spv::Op::OpSelect, type_float,
+                                      builder_->createBinOp(spv::Op::OpFOrdEqual, type_bool, result,
+                                                            builder_->makeFloatConstant(-INFINITY)),
+@@ -1157,7 +1192,9 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
+       spv::Id result = builder_->CreateNoContractionBinOp(
+           spv::Op::OpFDiv, type_float, const_float_1,
+           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
+-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      if (!UsesFastPixelMath()) {
++        result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      }
+       result = builder_->createTriOp(spv::Op::OpSelect, type_float,
+                                      builder_->createBinOp(spv::Op::OpFOrdEqual, type_bool, result,
+                                                            builder_->makeFloatConstant(INFINITY)),
+@@ -1183,6 +1220,9 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
+           type_float, ext_inst_glsl_std_450_, GLSLstd450InverseSqrt,
+           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
+       result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      if (UsesFastPixelMath()) {
++        return result;
++      }
+       result = builder_->createTriOp(spv::Op::OpSelect, type_float,
+                                      builder_->createBinOp(spv::Op::OpFOrdEqual, type_bool, result,
+                                                            builder_->makeFloatConstant(-INFINITY)),
+@@ -1196,7 +1236,9 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
+       spv::Id result = builder_->CreateUnaryBuiltinCall(
+           type_float, ext_inst_glsl_std_450_, GLSLstd450InverseSqrt,
+           GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001));
+-      result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      if (!UsesFastPixelMath()) {
++        result = ReduceFloatPrecision(result, kTranscendentalMantissaBits);
++      }
+       result = builder_->createTriOp(spv::Op::OpSelect, type_float,
+                                      builder_->createBinOp(spv::Op::OpFOrdEqual, type_bool, result,
+                                                            builder_->makeFloatConstant(INFINITY)),
 diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
-index 35c0727..d4a893b 100644
+index 35c0727..7fce999 100644
 --- a/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
 +++ b/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
 @@ -53,7 +53,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
@@ -2167,7 +2883,7 @@ index 35c0727..d4a893b 100644
          texture_bindings_[image_2d_array_signed_index];
      image_2d_array_signed =
 -        builder_->createLoad(image_2d_array_signed_binding.variable, spv::NoPrecision);
-+        IsPlainState() ? image_2d_array_unsigned
++        HasPlainValues(fetch_constant_index) ? image_2d_array_unsigned
 +                         : LoadTextureOrSampler(image_2d_array_signed_binding.variable);
      if (image_3d_unsigned_index != SIZE_MAX) {
        const TextureBinding& image_3d_unsigned_binding = texture_bindings_[image_3d_unsigned_index];
@@ -2218,7 +2934,7 @@ index 35c0727..d4a893b 100644
 -          spv::NoPrecision);
 +      // Plain textures are unsigned.
 +      spv::Id swizzled_signs_word =
-+          IsPlainState() ? const_uint_0_
++          HasPlainValues(fetch_constant_index) ? const_uint_0_
 +                         : builder_->createLoad(
 +                               builder_->CreateAccessChain(spv::StorageClass::Uniform,
 +                                                           uniform_system_constants_,
@@ -2227,7 +2943,39 @@ index 35c0727..d4a893b 100644
        u32 swizzled_signs_word_offset = 8 * (fetch_constant_index & 3);
  
        spv::Builder::TextureParameters texture_parameters = {};
-@@ -1175,7 +1180,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1131,6 +1136,31 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+               builder_->createCompositeConstruct(type_float2, id_vector_temp_);
+           result[0] = QueryTextureLOD(texture_parameters, image_2d_array_unsigned,
+                                       image_2d_array_signed, sampler, swizzled_signs_all_signed);
++          if (IsPlainState()) {
++            // The sampler has the bias of the fetch constant, which isn't in the computed LOD.
++            id_vector_temp_.clear();
++            id_vector_temp_.push_back(const_int_0_);
++            id_vector_temp_.push_back(GetFetchConstantVector(fetch_constant_word_0_index + 4));
++            id_vector_temp_.push_back(
++                builder_->makeIntConstant(int((fetch_constant_word_0_index + 4) & 3)));
++            spv::Id word_4 = builder_->createUnaryOp(
++                spv::Op::OpBitcast, type_int,
++                builder_->createLoad(
++                    builder_->CreateAccessChain(spv::StorageClass::Uniform,
++                                                uniform_fetch_constants_, id_vector_temp_),
++                    spv::NoPrecision));
++            result[0] = builder_->CreateNoContractionBinOp(
++                spv::Op::OpFSub, type_float, result[0],
++                builder_->CreateNoContractionBinOp(
++                    spv::Op::OpFMul, type_float,
++                    builder_->createUnaryOp(
++                        spv::Op::OpConvertSToF, type_float,
++                        builder_->createTriOp(
++                            spv::Op::OpBitFieldSExtract, type_int, word_4,
++                            builder_->makeUintConstant(fetch::kTextureLODBiasField.offset),
++                            builder_->makeUintConstant(fetch::kTextureLODBiasField.width))),
++                    builder_->makeFloatConstant(1.0f / 32.0f)));
++          }
+         }
+       } else {
+         REX_ASSERT(instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch);
+@@ -1175,7 +1205,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
          id_vector_temp_.clear();
          id_vector_temp_.push_back(const_int_0_);
          id_vector_temp_.push_back(
@@ -2236,7 +2984,7 @@ index 35c0727..d4a893b 100644
          id_vector_temp_.push_back(
              builder_->makeIntConstant(int((fetch_constant_word_0_index + 3) & 3)));
          spv::Id fetch_constant_word_3 = builder_->createLoad(
-@@ -1188,7 +1193,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1188,7 +1218,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
          id_vector_temp_.clear();
          id_vector_temp_.push_back(const_int_0_);
          id_vector_temp_.push_back(
@@ -2245,7 +2993,7 @@ index 35c0727..d4a893b 100644
          id_vector_temp_.push_back(
              builder_->makeIntConstant(int((fetch_constant_word_0_index + 4) & 3)));
          spv::Id fetch_constant_word_4 = builder_->createLoad(
-@@ -1203,7 +1208,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1203,7 +1233,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
              builder_->createUnaryOp(
                  spv::Op::OpConvertSToF, type_float,
                  builder_->createTriOp(
@@ -2255,7 +3003,7 @@ index 35c0727..d4a893b 100644
                      builder_->makeUintConstant(fetch::kTextureLODBiasField.offset),
                      builder_->makeUintConstant(fetch::kTextureLODBiasField.width))),
              builder_->makeFloatConstant(1.0f / 32.0f));
-@@ -1374,10 +1380,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1374,10 +1405,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
              builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 2)));
          id_vector_temp_.push_back(
              builder_->makeIntConstant(static_cast<int>(fetch_constant_index & 3)));
@@ -2265,7 +3013,7 @@ index 35c0727..d4a893b 100644
 -            spv::NoPrecision);
 +        // Unsigned fractions need no conversion.
 +        spv::Id conversion_bits =
-+            IsPlainState() ? const_uint_0_
++            HasPlainValues(fetch_constant_index) ? const_uint_0_
 +                           : builder_->createLoad(
 +                                 builder_->CreateAccessChain(spv::StorageClass::Uniform,
 +                                                             uniform_system_constants_,
@@ -2274,7 +3022,7 @@ index 35c0727..d4a893b 100644
          // Whether a single texel is sampled.
          spv::Id is_point_sampled =
              instr.IsPointSamplingPossible(use_computed_lod)
-@@ -1488,13 +1498,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1488,13 +1523,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
            id_vector_temp_.clear();
            id_vector_temp_.push_back(const_int_0_);
            id_vector_temp_.push_back(
@@ -2297,7 +3045,16 @@ index 35c0727..d4a893b 100644
            const u32 clamped_axis_count =
                is_cube ? 2 : xenos::GetFetchOpDimensionComponentCount(instr.dimension);
            if (is_cube) {
-@@ -1710,7 +1724,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1692,7 +1731,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+                 builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+             SampleTexture(texture_parameters, image_operands_mask, image_3d_unsigned,
+                           image_3d_signed, sampler, is_any_unsigned, is_any_signed,
+-                          sample_result_unsigned_3d, sample_result_signed_3d);
++                          sample_result_unsigned_3d, sample_result_signed_3d, HasPlainValues(fetch_constant_index));
+           }
+           if_data_is_3d.MakeBeginElse();
+           spv::Id sample_result_unsigned_stacked, sample_result_signed_stacked;
+@@ -1710,7 +1749,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                id_vector_temp_.clear();
                id_vector_temp_.push_back(const_int_0_);
                id_vector_temp_.push_back(
@@ -2306,17 +3063,38 @@ index 35c0727..d4a893b 100644
                id_vector_temp_.push_back(
                    builder_->makeIntConstant(int((fetch_constant_word_0_index + word_offset) & 3)));
                return builder_->createLoad(
-@@ -2046,8 +2060,15 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -1958,7 +1997,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+                 builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+             SampleTexture(texture_parameters, image_operands_mask, image_2d_array_unsigned,
+                           image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
+-                          sample_result_unsigned_stacked, sample_result_signed_stacked);
++                          sample_result_unsigned_stacked, sample_result_signed_stacked, HasPlainValues(fetch_constant_index));
+             sample_result_unsigned_stacked =
+                 apply_layer_border(layer_0_coordinate, sample_result_unsigned_stacked);
+             sample_result_signed_stacked =
+@@ -1991,7 +2030,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+               SampleTexture(texture_parameters, image_operands_mask, image_2d_array_unsigned,
+                             image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
+                             sample_result_unsigned_stacked_filtered,
+-                            sample_result_signed_stacked_filtered);
++                            sample_result_signed_stacked_filtered, HasPlainValues(fetch_constant_index));
+               for (u32 i = 0; i < 2; ++i) {
+                 spv::Id& filtered_ref = i ? sample_result_signed_stacked_filtered
+                                           : sample_result_unsigned_stacked_filtered;
+@@ -2046,8 +2085,18 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                if_data_is_3d.CreateMergePhi(sample_result_signed_3d, sample_result_signed_stacked);
          } else {
            if (use_computed_lod) {
 -            texture_parameters.gradX = gradients_h;
 -            texture_parameters.gradY = gradients_v;
-+            if (IsPlainState() && instr.dimension == xenos::FetchOpDimension::k2D &&
-+                !instr.attributes.use_register_gradients && !instr.attributes.use_register_lod &&
-+                instr.attributes.lod_bias == 0.0f) {
++            if (IsPlainState() && instr.dimension != xenos::FetchOpDimension::kCube &&
++                !instr.attributes.use_register_gradients) {
 +              // The sampler takes the same derivatives, much faster than it reads explicit ones.
 +              image_operands_mask = spv::ImageOperandsMask::MaskNone;
++              if (instr.attributes.use_register_lod || instr.attributes.lod_bias != 0.0f) {
++                image_operands_mask = spv::ImageOperandsMask::Bias;
++                texture_parameters.bias = lod;
++              }
 +            } else {
 +              texture_parameters.gradX = gradients_h;
 +              texture_parameters.gradY = gradients_v;
@@ -2324,22 +3102,31 @@ index 35c0727..d4a893b 100644
            }
            id_vector_temp_.clear();
            for (u32 i = 0; i < 3; ++i) {
-@@ -2136,6 +2157,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -2057,7 +2106,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+               builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+           SampleTexture(texture_parameters, image_operands_mask, image_2d_array_unsigned,
+                         image_2d_array_signed, sampler, is_any_unsigned, is_any_signed,
+-                        sample_result_unsigned, sample_result_signed);
++                        sample_result_unsigned, sample_result_signed, HasPlainValues(fetch_constant_index));
+         }
+ 
+         if (!features_.image_view_format_swizzle) {
+@@ -2136,6 +2185,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                      ? builder_->createCompositeExtract(sample_result_unsigned, type_float,
                                                         result_component_index)
                      : result[result_component_index];
-+            if (IsPlainState()) {
++            if (HasPlainValues(fetch_constant_index)) {
 +              result[result_component_index] = sample_result_component_unsigned;
 +              continue;
 +            }
              spv::Block& block_sign_head = *builder_->getBuildPoint();
              spv::Block* block_sign_signed =
                  features_.image_view_format_swizzle ? &builder_->makeNewBlock() : nullptr;
-@@ -2204,12 +2229,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -2204,12 +2257,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
            }
          }
  
-+        if (!IsPlainState()) {
++        if (!HasPlainValues(fetch_constant_index)) {
          ConvertTextureFixedPoint(conversion_bits, is_point_sampled,
                                   instr.IsPointSamplingPossible(use_computed_lod),
                                   used_result_nonzero_components, result);
@@ -2347,11 +3134,11 @@ index 35c0727..d4a893b 100644
          spv::Id exponent_bias = builder_->createTriOp(
 -            spv::Op::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
 +            spv::Op::OpBitFieldSExtract, type_int,
-+            IsPlainState() ? const_int_0_ : fetch_constant_word_3_signed,
++            fetch_constant_word_3_signed,
              builder_->makeUintConstant(fetch::kTextureExponentBiasField.offset),
              builder_->makeUintConstant(fetch::kTextureExponentBiasField.width));
          // The swizzle's constant 1 isn't biased.
-@@ -2278,6 +2305,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
+@@ -2278,6 +2333,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
            result[component] =
                if_biased.CreateMergePhi(result[component], result_unbiased[component]);
          });
@@ -2359,7 +3146,7 @@ index 35c0727..d4a893b 100644
        }
      }
    }
-@@ -2312,7 +2340,7 @@ void SPIRVShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstructi
+@@ -2312,7 +2368,7 @@ void SPIRVShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstructi
      const u32 index = 6 * fetch_constant_index + word;
      id_vector_temp_.clear();
      id_vector_temp_.push_back(const_int_0_);
@@ -2368,7 +3155,7 @@ index 35c0727..d4a893b 100644
      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(index & 3)));
      const spv::Id pointer = builder_->CreateAccessChain(spv::StorageClass::Uniform,
                                                          uniform_fetch_constants_, id_vector_temp_);
-@@ -2454,6 +2482,31 @@ void SPIRVShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstructi
+@@ -2454,6 +2510,31 @@ void SPIRVShaderTranslator::LoadTextureWeights(const ParsedTextureFetchInstructi
    }
  }
  
@@ -2400,7 +3187,7 @@ index 35c0727..d4a893b 100644
  size_t SPIRVShaderTranslator::FindOrAddTextureBinding(u32 fetch_constant,
                                                        xenos::FetchOpDimension dimension,
                                                        bool is_signed) {
-@@ -2494,8 +2547,8 @@ size_t SPIRVShaderTranslator::FindOrAddTextureBinding(u32 fetch_constant,
+@@ -2494,8 +2575,8 @@ size_t SPIRVShaderTranslator::FindOrAddTextureBinding(u32 fetch_constant,
    }
    new_texture_binding.variable = builder_->createVariable(
        spv::NoPrecision, spv::StorageClass::UniformConstant,
@@ -2411,7 +3198,7 @@ index 35c0727..d4a893b 100644
        std::format("xe_texture{}_{}_{}", fetch_constant, dimension_name, is_signed ? 's' : 'u')
            .c_str());
    builder_->addDecoration(
-@@ -2546,7 +2599,8 @@ size_t SPIRVShaderTranslator::FindOrAddSamplerBinding(u32 fetch_constant,
+@@ -2546,7 +2627,8 @@ size_t SPIRVShaderTranslator::FindOrAddSamplerBinding(u32 fetch_constant,
    }
    new_sampler_binding.variable =
        builder_->createVariable(spv::NoPrecision, spv::StorageClass::UniformConstant,
@@ -2421,11 +3208,13 @@ index 35c0727..d4a893b 100644
    builder_->addDecoration(
        new_sampler_binding.variable, spv::Decoration::DescriptorSet,
        int(IsVertexShader() ? kDescriptorSetTexturesVertex : kDescriptorSetTexturesPixel));
-@@ -2562,6 +2616,20 @@ void SPIRVShaderTranslator::SampleTexture(spv::Builder::TextureParameters& textu
+@@ -2561,7 +2643,21 @@ void SPIRVShaderTranslator::SampleTexture(spv::Builder::TextureParameters& textu
+                                           spv::Id image_unsigned, spv::Id image_signed,
                                            spv::Id sampler, spv::Id is_any_unsigned,
                                            spv::Id is_any_signed, spv::Id& result_unsigned_out,
-                                           spv::Id& result_signed_out) {
-+  if (IsPlainState()) {
+-                                          spv::Id& result_signed_out) {
++                                          spv::Id& result_signed_out, bool plain_values) {
++  if (plain_values) {
 +    texture_parameters.sampler = builder_->createBinOp(
 +        spv::Op::OpSampledImage,
 +        builder_->makeSampledImageType(builder_->getTypeId(image_unsigned), ""), image_unsigned,
@@ -2442,6 +3231,38 @@ index 35c0727..d4a893b 100644
    for (u32 i = 0; i < 2; ++i) {
      SPIRVBuilder::IfBuilder sign_if(i ? is_any_signed : is_any_unsigned,
                                      spv::SelectionControlMask::DontFlatten, *builder_);
+diff --git a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
+index d51d7ca..5753507 100644
+--- a/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
++++ b/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
+@@ -1397,6 +1397,14 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
+           }
+         }
+ 
++        if (UsesFastPixelMath() && !(color_targets_written & (color_targets_written - 1))) {
++          // NaN would spread through the filters that read floating-point targets. The targets of
++          // passes with several are fixed-point, which turn it into 0 anyway.
++          color = builder_->createTriOp(
++              spv::Op::OpSelect, type_float4,
++              builder_->createUnaryOp(spv::Op::OpIsNan, type_bool4, color), const_float4_0, color);
++        }
++
+         builder_->createStore(color, color_variable);
+       }
+     }
+diff --git a/src/gpu/xenos/pipeline/texture/cache.h b/src/gpu/xenos/pipeline/texture/cache.h
+index d82ff14..e58be9e 100644
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -76,6 +76,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+ 
+   virtual void ClearCache();
+ 
++  u64 GetTotalHostMemoryUsage() const { return textures_total_host_memory_usage_; }
++
+   virtual void CompletedSubmissionUpdated(u64 completed_submission_index);
+   virtual void BeginSubmission(u64 new_submission_index);
+   virtual void BeginFrame();
 diff --git a/src/gpu/xenos/primitive_processor.h b/src/gpu/xenos/primitive_processor.h
 index 33f7fc6..9cb6271 100644
 --- a/src/gpu/xenos/primitive_processor.h
@@ -2456,10 +3277,34 @@ index 33f7fc6..9cb6271 100644
  
    struct ProcessingResult {
 diff --git a/src/gpu/xenos/shared_memory.cpp b/src/gpu/xenos/shared_memory.cpp
-index 56dd456..8e746fa 100644
+index 56dd456..f99e182 100644
 --- a/src/gpu/xenos/shared_memory.cpp
 +++ b/src/gpu/xenos/shared_memory.cpp
-@@ -498,6 +498,7 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
+@@ -364,6 +364,23 @@ bool SharedMemory::MayRangeDifferFromGuestMemory(u32 start, u32 length) const {
+   return false;
+ }
+ 
++void SharedMemory::WriteBackGPUPages(u32 start, u32 length, const u8* data,
++                                     u8* destination) const {
++  if (!length || start >= kBufferSize || length > kBufferSize - start) {
++    return;
++  }
++  const u32 end = start + length;
++  auto lock = AcquireLock();
++  for (u32 at = start; at < end;) {
++    const u32 page = at >> page_size_log2_;
++    const u32 next = std::min(end, (page + 1) << page_size_log2_);
++    if (system_page_flags_valid_and_gpu_written_[page >> 6] & (u64{1} << (page & 63))) {
++      std::memcpy(destination + (at - start), data + (at - start), next - at);
++    }
++    at = next;
++  }
++}
++
+ bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {
+   u32 page_first = start >> page_size_log2_;
+   u32 page_last = (start + length - 1) >> page_size_log2_;
+@@ -498,6 +515,7 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
      }
    }
    if (all_valid) {
@@ -2467,7 +3312,7 @@ index 56dd456..8e746fa 100644
      return true;
    }
  
-@@ -530,7 +531,11 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
+@@ -530,7 +548,11 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
    }
    merged_ranges_.resize(merged_write + 1);
  
@@ -2480,7 +3325,7 @@ index 56dd456..8e746fa 100644
  }
  
  bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count) {
-@@ -630,11 +635,12 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
+@@ -630,11 +652,12 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
    if (!AllocateHostGPUMemory(start, length)) {
      return false;
    }
@@ -2498,10 +3343,26 @@ index 56dd456..8e746fa 100644
  
  PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
 diff --git a/src/gpu/xenos/shared_memory.h b/src/gpu/xenos/shared_memory.h
-index 0364661..4af2a1e 100644
+index 0364661..fd11db5 100644
 --- a/src/gpu/xenos/shared_memory.h
 +++ b/src/gpu/xenos/shared_memory.h
-@@ -209,6 +209,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+@@ -113,6 +113,15 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
+    */
+   void SetExactWriteInvalidation(bool exact);
+ 
++  /**
++   * Copies data the GPU wrote to its copy of the range to guest memory, except for the pages that
++   * the CPU has written since. Takes the memory watch lock, so no CPU write is overwritten.
++   *
++   * @param data The contents of the whole range, read back from the GPU.
++   * @param destination The guest memory of the range.
++   */
++  void WriteBackGPUPages(u32 start, u32 length, const u8* data, u8* destination) const;
++
+   /**
+    * Returns a count that grows each time pages may lose their valid state other than by a GPU
+    * write, as on a CPU write. A caller that saw the same count before its last request knows no
+@@ -209,6 +218,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
     */
    virtual bool UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) = 0;
  
@@ -2513,10 +3374,19 @@ index 0364661..4af2a1e 100644
    IPhysicalMemory& physical_memory_;
    IPhysicalWriteWatch& write_watch_;
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
-index 4b9aaf2..aa6de22 100644
+index 4b9aaf2..5dbf0ba 100644
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -26,6 +26,7 @@
+@@ -9,6 +9,8 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <chrono>
++#include <thread>
+ #include <algorithm>
+ #include <array>
+ #include <bit>
+@@ -26,6 +28,7 @@
  #include <SPIRV/GlslangToSpv.h>
  #include <glslang/Public/ShaderLang.h>
  #include <glslang/build_info.h>
@@ -2524,7 +3394,15 @@ index 4b9aaf2..aa6de22 100644
  #include <rex/assert.h>
  #include <rex/platform/perf.h>
  #include <rex/bit.h>
-@@ -275,6 +276,7 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
+@@ -55,6 +58,7 @@
+ #include <rex/xenos/state.h>
+ #include <rex/types.h>
+ #include <rex/memory/endian.h>
++#include "gpu/xenos/host/vulkan/memory_meter.h"
+ #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
+ #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+ 
+@@ -275,6 +279,7 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
                                                 IGuestInterrupts& interrupts)
      : CommandProcessor(graphics_system, info, memory, watch, interrupts),
        deferred_command_buffer_(*this),
@@ -2532,7 +3410,7 @@ index 4b9aaf2..aa6de22 100644
        transient_descriptor_allocator_uniform_buffer_(
            static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
                ->GetVulkanDevice(),
-@@ -450,6 +452,19 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -450,6 +455,20 @@ bool VulkanCommandProcessor::SetupContext() {
            std::max(gpu::GraphicsUploadBufferPool::kDefaultPageSize, static_cast<size_t>(16384)),
            static_cast<size_t>(device_properties.minUniformBufferOffsetAlignment)));
  
@@ -2547,12 +3425,36 @@ index 4b9aaf2..aa6de22 100644
 +      device_properties.fullDrawIndexUint32;
 +  texture_slots_supported_ =
 +      constant_slots_supported_ && device_properties.shaderSampledImageArrayNonUniformIndexing &&
-+      device_properties.descriptorBindingPartiallyBound;
++      device_properties.descriptorBindingPartiallyBound &&
++      GetVulkanSettings().join_textures.Get();
 +
    VkShaderStageFlags guest_shader_stages =
        guest_shader_vertex_stages_ | VK_SHADER_STAGE_FRAGMENT_BIT;
    VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info;
-@@ -1610,12 +1625,15 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1431,6 +1450,13 @@ bool VulkanCommandProcessor::SetupContext() {
+   }
+ 
+   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
++  if (GetVulkanSettings().time_passes_seconds.Get() > 0) {
++    const gpu::vulkan::VulkanDevice* const timed_device = GetVulkanDevice();
++    pass_timer_.Initialize(
++        timed_device,
++        timed_device->GetQueueFamilies()[timed_device->GetQueueFamilyGraphicsCompute()]
++            .timestamp_valid_bits);
++  }
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+   InitializeGPUTiming();
+ #endif
+@@ -1446,6 +1472,8 @@ bool VulkanCommandProcessor::SetupContext() {
+ 
+ void VulkanCommandProcessor::ShutdownContext() {
+   AwaitAllQueueOperationsCompletion();
++  ShutdownLateReadbacks();
++  pass_timer_.Shutdown();
+   InvalidateAllVertexBufferResidency();
+   ShutdownOcclusionQueryResources();
+ #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+@@ -1610,12 +1638,15 @@ void VulkanCommandProcessor::ShutdownContext() {
                                               descriptor_set_layout_empty_);
  
    uniform_buffer_pool_.reset();
@@ -2568,7 +3470,7 @@ index 4b9aaf2..aa6de22 100644
    for (const auto& command_buffer_pair : command_buffers_submitted_) {
      dfn.vkDestroyCommandPool(device, command_buffer_pair.second.pool, nullptr);
    }
-@@ -1649,6 +1667,11 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1649,6 +1680,11 @@ void VulkanCommandProcessor::ShutdownContext() {
    std::memset(closed_frame_submissions_, 0, sizeof(closed_frame_submissions_));
    frame_completed_ = 0;
    frame_current_ = 1;
@@ -2580,7 +3482,7 @@ index 4b9aaf2..aa6de22 100644
    frame_open_ = false;
  
    for (const auto& semaphore : submissions_in_flight_semaphores_) {
-@@ -1850,6 +1873,10 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1850,6 +1886,10 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
  
@@ -2591,7 +3493,59 @@ index 4b9aaf2..aa6de22 100644
    if (!graphics_system_)
      return;
    gpu::Presenter* presenter = graphics_system_->GetHostPresenter();
-@@ -2847,7 +2874,8 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
+@@ -1858,6 +1898,17 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+     return;
+   }
+ 
++  if (const i32 limit = GetVulkanSettings().frame_rate_limit.Get(); limit > 0) {
++    using Clock = std::chrono::steady_clock;
++    const Clock::duration period = std::chrono::duration_cast<Clock::duration>(
++        std::chrono::nanoseconds(1000000000 / limit));
++    const Clock::time_point now = Clock::now();
++    // A late frame moves those after it by the part of the delay that they can't make up for.
++    next_swap_time_ = std::max(next_swap_time_, now - period / 4);
++    std::this_thread::sleep_until(next_swap_time_);
++    next_swap_time_ += period;
++  }
++
+   // Opens a submission when the swap is the only command in the frame.
+   if (!BeginSubmission(true)) {
+     REXGPU_ERROR("XELOG_GPU PRESENT: BeginSubmission FAILED");
+@@ -1868,6 +1919,21 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+   bool skip_present_due_async_placeholder =
+       GetVulkanSettings().async_skip_incomplete_frames.Get() &&
+       frame_used_async_placeholder_pipeline_;
++  if (const u32 limit = static_cast<u32>(GetVulkanSettings().max_held_frames.Get());
++      limit && skip_present_due_async_placeholder && held_frames_ >= limit) {
++    skip_present_due_async_placeholder = false;
++    ++incomplete_frames_shown_;
++  }
++  if (skip_present_due_async_placeholder) {
++    ++held_frames_;
++    ++held_frames_total_;
++  } else if (!frame_used_async_placeholder_pipeline_) {
++    if (held_frames_) {
++      REXGPU_INFO("Pipelines were not ready: {} frames held back and {} shown incomplete so far",
++                  held_frames_total_, incomplete_frames_shown_);
++    }
++    held_frames_ = 0;
++  }
+   if (skip_present_due_async_placeholder) {
+     static bool skipped_incomplete_frame_logged = false;
+     if (!skipped_incomplete_frame_logged) {
+@@ -2773,9 +2839,11 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+     rendering_info.viewMask = 0;
+     rendering_info.colorAttachmentCount = transfer_dest_is_depth ? 0 : 1;
+     rendering_info.pColorAttachments = transfer_dest_is_depth ? nullptr : &color_attachment;
++    deferred_command_buffer_.SetPassWork(GPUWork::kTransfer);
+     rendering_info.pDepthAttachment = transfer_dest_is_depth ? &depth_attachment : nullptr;
+     rendering_info.pStencilAttachment = transfer_dest_is_depth ? &stencil_attachment : nullptr;
+     deferred_command_buffer_.CmdVkBeginRendering(&rendering_info);
++    deferred_command_buffer_.SetPassWork(GPUWork::kDraws);
+   } else {
+     VkRenderPassBeginInfo render_pass_begin_info;
+     render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+@@ -2847,7 +2915,8 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
  
  VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool is_vertex,
                                                                              size_t texture_count,
@@ -2601,7 +3555,7 @@ index 4b9aaf2..aa6de22 100644
    size_t binding_count = texture_count + sampler_count;
    if (!binding_count) {
      return descriptor_set_layout_empty_;
-@@ -2857,6 +2885,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2857,6 +2926,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
    texture_descriptor_set_layout_key.texture_count = static_cast<u32>(texture_count);
    texture_descriptor_set_layout_key.sampler_count = static_cast<u32>(sampler_count);
    texture_descriptor_set_layout_key.is_vertex = static_cast<u32>(is_vertex);
@@ -2609,7 +3563,7 @@ index 4b9aaf2..aa6de22 100644
    auto it_existing = descriptor_set_layouts_textures_.find(texture_descriptor_set_layout_key);
    if (it_existing != descriptor_set_layouts_textures_.end()) {
      return it_existing->second;
-@@ -2870,12 +2899,13 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2870,12 +2940,13 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
    descriptor_set_layout_bindings_.reserve(binding_count);
    VkShaderStageFlags stage_flags =
        is_vertex ? guest_shader_vertex_stages_ : VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -2624,7 +3578,7 @@ index 4b9aaf2..aa6de22 100644
      descriptor_set_layout_binding.stageFlags = stage_flags;
    }
    for (size_t i = 0; i < sampler_count; ++i) {
-@@ -2883,7 +2913,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2883,7 +2954,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
          descriptor_set_layout_bindings_.emplace_back();
      descriptor_set_layout_binding.binding = static_cast<u32>(texture_count + i);
      descriptor_set_layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -2633,7 +3587,7 @@ index 4b9aaf2..aa6de22 100644
      descriptor_set_layout_binding.stageFlags = stage_flags;
    }
    VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info;
-@@ -2892,6 +2922,17 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2892,6 +2963,17 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
    descriptor_set_layout_create_info.flags = 0;
    descriptor_set_layout_create_info.bindingCount = static_cast<u32>(binding_count);
    descriptor_set_layout_create_info.pBindings = descriptor_set_layout_bindings_.data();
@@ -2651,7 +3605,7 @@ index 4b9aaf2..aa6de22 100644
    VkDescriptorSetLayout texture_descriptor_set_layout;
    if (dfn.vkCreateDescriptorSetLayout(device, &descriptor_set_layout_create_info, nullptr,
                                        &texture_descriptor_set_layout) != VK_SUCCESS) {
-@@ -2904,10 +2945,11 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2904,10 +2986,11 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
  
  const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetPipelineLayout(
      size_t texture_count_pixel, size_t sampler_count_pixel, size_t texture_count_vertex,
@@ -2664,7 +3618,7 @@ index 4b9aaf2..aa6de22 100644
    pipeline_layout_key.texture_count_vertex = static_cast<u16>(texture_count_vertex);
    pipeline_layout_key.sampler_count_vertex = static_cast<u16>(sampler_count_vertex);
    {
-@@ -2918,7 +2960,7 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
+@@ -2918,7 +3001,7 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
    }
  
    VkDescriptorSetLayout descriptor_set_layout_textures_vertex =
@@ -2673,7 +3627,7 @@ index 4b9aaf2..aa6de22 100644
    if (descriptor_set_layout_textures_vertex == VK_NULL_HANDLE) {
      REXGPU_FAIL(nullptr,
                  "Failed to obtain a Vulkan descriptor set layout for {} sampled images "
-@@ -2926,7 +2968,8 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
+@@ -2926,7 +3009,8 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
                  texture_count_vertex, sampler_count_vertex);
    }
    VkDescriptorSetLayout descriptor_set_layout_textures_pixel =
@@ -2683,7 +3637,169 @@ index 4b9aaf2..aa6de22 100644
    if (descriptor_set_layout_textures_pixel == VK_NULL_HANDLE) {
      REXGPU_FAIL(nullptr,
                  "Failed to obtain a Vulkan descriptor set layout for {} sampled images "
-@@ -3144,6 +3187,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3121,6 +3205,161 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+   return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
+ }
+ 
++namespace {
++
++/**
++ * A 4x MSAA pixel is 2x2 samples in EDRAM, and those are the 2x2 pixels at twice the position of a
++ * surface without MSAA and with twice the pitch. Titles clear with 4x MSAA rectangles since the
++ * console fills them faster, between draws without MSAA. This changes the registers of such a draw
++ * to the surface without MSAA, and restores them when it goes out of scope.
++ */
++class PlainRectangleState {
++ public:
++  static bool IsPossible(const xenos::RegisterFile& regs, const Shader* pixel_shader) {
++    const auto surface = regs.Get<xenos::reg::RB_SURFACE_INFO>();
++    if (surface.msaa_samples != xenos::MSAASamples::k4X ||
++        regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type !=
++            xenos::PrimitiveType::kRectangleList ||
++        surface.surface_pitch * 2 > xenos::kTexture2DCubeMaxWidthHeight) {
++      return false;
++    }
++    constexpr u32 kAllSamples = 0xFFFF;
++    if ((regs[std::to_underlying(xenos::Register::PA_SC_AA_MASK)] & kAllSamples) != kAllSamples) {
++      return false;
++    }
++    // The pixel shader now runs for each sample, so it must not depend on the pixel's size.
++    return !pixel_shader ||
++           (!pixel_shader->DoesKillPixels() && !pixel_shader->IsDepthWritten() &&
++            pixel_shader->GetTextureBindings().empty() &&
++            !draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()));
++  }
++
++  explicit PlainRectangleState(xenos::RegisterFile& regs) : regs_(regs) {
++    for (size_t i = 0; i < kRegisters.size(); ++i) {
++      saved_[i] = regs_[std::to_underlying(kRegisters[i])];
++    }
++    auto surface = regs_.Get<xenos::reg::RB_SURFACE_INFO>();
++    surface.surface_pitch = surface.surface_pitch * 2;
++    surface.msaa_samples = xenos::MSAASamples::k1X;
++    Set(xenos::Register::RB_SURFACE_INFO, surface);
++
++    auto vte = regs_.Get<xenos::reg::PA_CL_VTE_CNTL>();
++    // Half a pixel of the 4x surface is a whole one here, and only half of it is added later.
++    const f32 center =
++        regs_.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero ? 0.5f
++                                                                                           : 0.0f;
++    const auto transform = [&](bool scale_enabled, xenos::Register scale, bool offset_enabled,
++                               xenos::Register offset) {
++      Set(scale, 2.0f * (scale_enabled ? regs_.Get<f32>(scale) : 1.0f));
++      Set(offset, 2.0f * (offset_enabled ? regs_.Get<f32>(offset) : 0.0f) + center);
++    };
++    transform(vte.vport_x_scale_ena, xenos::Register::PA_CL_VPORT_XSCALE, vte.vport_x_offset_ena,
++              xenos::Register::PA_CL_VPORT_XOFFSET);
++    transform(vte.vport_y_scale_ena, xenos::Register::PA_CL_VPORT_YSCALE, vte.vport_y_offset_ena,
++              xenos::Register::PA_CL_VPORT_YOFFSET);
++    vte.vport_x_scale_ena = 1;
++    vte.vport_x_offset_ena = 1;
++    vte.vport_y_scale_ena = 1;
++    vte.vport_y_offset_ena = 1;
++    Set(xenos::Register::PA_CL_VTE_CNTL, vte);
++
++    const auto twice = [](i32 value) {
++      return std::min(value * 2, static_cast<i32>(xenos::kTexture2DCubeMaxWidthHeight));
++    };
++    auto window_offset = regs_.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
++    window_offset.window_x_offset = window_offset.window_x_offset * 2;
++    window_offset.window_y_offset = window_offset.window_y_offset * 2;
++    Set(xenos::Register::PA_SC_WINDOW_OFFSET, window_offset);
++    auto window_tl = regs_.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>();
++    window_tl.tl_x = twice(window_tl.tl_x);
++    window_tl.tl_y = twice(window_tl.tl_y);
++    Set(xenos::Register::PA_SC_WINDOW_SCISSOR_TL, window_tl);
++    auto window_br = regs_.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_BR>();
++    window_br.br_x = twice(window_br.br_x);
++    window_br.br_y = twice(window_br.br_y);
++    Set(xenos::Register::PA_SC_WINDOW_SCISSOR_BR, window_br);
++    auto screen_tl = regs_.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_TL>();
++    screen_tl.tl_x = twice(screen_tl.tl_x);
++    screen_tl.tl_y = twice(screen_tl.tl_y);
++    Set(xenos::Register::PA_SC_SCREEN_SCISSOR_TL, screen_tl);
++    auto screen_br = regs_.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_BR>();
++    screen_br.br_x = twice(screen_br.br_x);
++    screen_br.br_y = twice(screen_br.br_y);
++    Set(xenos::Register::PA_SC_SCREEN_SCISSOR_BR, screen_br);
++  }
++  ~PlainRectangleState() {
++    for (size_t i = 0; i < kRegisters.size(); ++i) {
++      regs_[std::to_underlying(kRegisters[i])] = saved_[i];
++    }
++  }
++  PlainRectangleState(const PlainRectangleState&) = delete;
++  PlainRectangleState& operator=(const PlainRectangleState&) = delete;
++
++ private:
++  static constexpr std::array kRegisters = {
++      xenos::Register::RB_SURFACE_INFO,         xenos::Register::PA_CL_VTE_CNTL,
++      xenos::Register::PA_CL_VPORT_XSCALE,      xenos::Register::PA_CL_VPORT_XOFFSET,
++      xenos::Register::PA_CL_VPORT_YSCALE,      xenos::Register::PA_CL_VPORT_YOFFSET,
++      xenos::Register::PA_SC_WINDOW_OFFSET,     xenos::Register::PA_SC_WINDOW_SCISSOR_TL,
++      xenos::Register::PA_SC_WINDOW_SCISSOR_BR, xenos::Register::PA_SC_SCREEN_SCISSOR_TL,
++      xenos::Register::PA_SC_SCREEN_SCISSOR_BR};
++
++  template <typename T>
++  void Set(xenos::Register index, const T& value) {
++    static_assert(sizeof(T) == sizeof(u32));
++    regs_[std::to_underlying(index)] = std::bit_cast<u32>(value);
++  }
++
++  xenos::RegisterFile& regs_;
++  std::array<u32, kRegisters.size()> saved_;
++};
++
++}  // namespace
++
++void VulkanCommandProcessor::LogMemoryChanges() {
++  constexpr u64 kStepMegabytes = 64;
++  const std::array<u64, 4> now = {
++      texture_cache_->GetTotalHostMemoryUsage() >> 20,
++      gpu::vulkan::GetMemoryMeter().upload_pages.load(std::memory_order_relaxed) >> 20,
++      late_readbacks_created_ * kLateReadbackSize >> 20,
++      gpu::vulkan::GetMemoryMeter().objects_created.load(std::memory_order_relaxed) >> 20};
++  bool changed = false;
++  for (size_t i = 0; i < now.size(); ++i) {
++    changed |= now[i] >= memory_logged_mb_[i] + kStepMegabytes ||
++               now[i] + kStepMegabytes <= memory_logged_mb_[i];
++  }
++  if (changed) {
++    memory_logged_mb_ = now;
++    REXGPU_INFO(
++        "GPU memory in MB: textures {}, upload pages {}, copies {}, objects made {}. Submission {} "
++        "of which {} are done, {} draws in this one",
++        now[0], now[1], now[2], now[3], GetCurrentSubmission(), submission_completed_,
++        submission_draws_);
++  }
++}
++
++void VulkanCommandProcessor::LimitMemoryInFlight() {
++  LogMemoryChanges();
++  if (GetVulkanSettings().draws_per_submission.Get() <= 0 || !submission_open_ ||
++      active_occlusion_query_.valid || !CanEndSubmissionImmediately()) {
++    return;
++  }
++  constexpr u32 kMaxDraws = 1500;
++  constexpr u64 kMaxUploadGrowth = u64{96} << 20;
++  constexpr u64 kMaxTextures = u64{1024} << 20;
++  constexpr u32 kMinDrawsBetweenWaits = 64;
++  const u64 upload_pages =
++      gpu::vulkan::GetMemoryMeter().upload_pages.load(std::memory_order_relaxed);
++  if (submission_draws_ >= kMinDrawsBetweenWaits &&
++      (upload_pages > upload_pages_waited_ + kMaxUploadGrowth ||
++       texture_cache_->GetTotalHostMemoryUsage() > kMaxTextures)) {
++    upload_pages_waited_ = upload_pages;
++    CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
++  } else if (submission_draws_ >= kMaxDraws) {
++    EndSubmission(false);
++  }
++}
++
+ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
+                                        IndexBuffer* index_buffer_info, bool major_mode_explicit) {
+   const xenos::RegisterFile& regs = *register_file_;
+@@ -3144,6 +3383,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      return IssueCopy();
    }
  
@@ -2691,7 +3807,23 @@ index 4b9aaf2..aa6de22 100644
    bool surface_pitch_is_zero = regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch == 0;
  
    const gpu::vulkan::VulkanDevice::Properties& device_properties =
-@@ -3219,6 +3263,41 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3208,6 +3448,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     }
+     draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
+   }
++  std::optional<PlainRectangleState> plain_rectangle;
++  if (is_rasterization_done && !memexport_used_vertex && !memexport_used_pixel &&
++      GetXenosSettings().msaa_rectangles_as_1x.Get() &&
++      texture_cache_->GetDrawResolutionScaleX() == 1 &&
++      texture_cache_->GetDrawResolutionScaleY() == 1 &&
++      PlainRectangleState::IsPossible(regs, pixel_shader)) {
++    plain_rectangle.emplace(*register_file_);
++  }
++
+   xenos::reg::RB_DEPTHCONTROL normalized_depth_control =
+       draw_state::GetNormalizedDepthControl(regs);
+ 
+@@ -3219,6 +3468,41 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                       regs.Get<xenos::reg::SQ_CONTEXT_MISC>(), ps_param_gen_pos))
                                : 0;
  
@@ -2733,7 +3865,13 @@ index 4b9aaf2..aa6de22 100644
    PrimitiveProcessor::ProcessingResult primitive_processing_result;
    u32 interpolators_flat = 0;
    SPIRVShaderTranslator::Modification vertex_shader_modification;
-@@ -3243,9 +3322,27 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3238,14 +3522,33 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+                draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
+ 
+   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
++  LimitMemoryInFlight();
+   for (u32 i = 0; i < 2; ++i) {
+     if (!BeginSubmission(true)) {
        return draw_fail("begin_submission");
      }
  
@@ -2764,7 +3902,7 @@ index 4b9aaf2..aa6de22 100644
        return draw_fail("primitive_processing");
      }
      if (!primitive_processing_result.host_draw_vertex_count) {
-@@ -3272,11 +3369,27 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3272,11 +3575,30 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
          *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
          ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);
@@ -2783,7 +3921,10 @@ index 4b9aaf2..aa6de22 100644
 +        render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
 +        primitive_processing_result.host_primitive_type == xenos::PrimitiveType::kTriangleList &&
 +        pixel_shader_modification.pixel.plain_state &&
++        !pixel_shader_modification.GetPixelOddTextures() &&
 +        !pixel_shader_modification.pixel.param_gen_enable && has_textures(*pixel_shader) &&
++        !pixel_shader->GetTextureMasksByDimension()[std::to_underlying(
++            xenos::FetchOpDimension::k3DOrStacked)] &&
 +        !has_textures(*vertex_shader);
 +    if (use_texture_slots) {
 +      vertex_shader_modification.vertex.texture_slots = 1;
@@ -2792,7 +3933,35 @@ index 4b9aaf2..aa6de22 100644
  
      // Translate the shaders now to obtain the sampler bindings.
      vertex_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
-@@ -3504,7 +3617,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3313,7 +3635,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+             shader_samplers[k];
+         if (!i) {
+           VulkanTextureCache::SamplerParameters sampler_parameters =
+-              texture_cache_->GetSamplerParameters(shader_sampler_bindings[k]);
++              texture_cache_->GetSamplerParameters(
++                  shader_sampler_bindings[k],
++                  j && render_target_cache_->GetPath() ==
++                           RenderTargetCache::Path::kHostRenderTargets &&
++                      pixel_shader_modification.pixel.plain_state);
+           // Samplers used in this submission are never evicted, so the kept handle is live.
+           if (CanReuseSampler(shader_sampler_pair.first, shader_sampler_pair.second,
+                               current_samplers_submission_[j], sampler_parameters,
+@@ -3397,7 +3723,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+                                                 &pipeline_is_placeholder);
+   if (pipeline_is_placeholder) {
+     REX_PERF_INC("async_placeholder_draws_skipped");
+-    frame_used_async_placeholder_pipeline_ = true;
++    const auto writes = [normalized_color_mask](u32 i) {
++      return ((normalized_color_mask >> (4 * i)) & 0b1111) != 0;
++    };
++    if (GetVulkanSettings().hold_frames_for_gbuffer.Get() ||
++        writes(0) + writes(1) + writes(2) + writes(3) < 3) {
++      frame_used_async_placeholder_pipeline_ = true;
++    }
+     return true;
+   }
+   if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
+@@ -3504,7 +3836,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    }
  
    // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
@@ -2802,7 +3971,22 @@ index 4b9aaf2..aa6de22 100644
      return draw_fail("update_bindings");
    }
  
-@@ -3605,14 +3719,29 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3600,19 +3933,44 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+   }
+ 
++  ++submission_draws_;
++  for (const Shader* shader : {static_cast<const Shader*>(vertex_shader),
++                               static_cast<const Shader*>(pixel_shader)}) {
++    // The first use only. If the GPU stops, the log then tells whether a loop was new to it.
++    if (shader && shader->GetConstantRegisterMap().loop_bitmap &&
++        looping_shaders_seen_.insert(shader->GetUcodeDataHash()).second) {
++      REXGPU_INFO("First draw with the looping shader {:016X}", shader->GetUcodeDataHash());
++    }
++  }
++
+   // Barriers submit after all commands that may dispatch or copy, then the render pass resumes.
+   SubmitBarriersAndEnterRenderTargetCacheRenderPass(
        render_target_cache_->GetLastUpdateRenderPass(),
        render_target_cache_->GetLastUpdateFramebuffer());
  
@@ -2835,7 +4019,7 @@ index 4b9aaf2..aa6de22 100644
      REX_PERF_INC("draw_calls");
      REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
      deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
-@@ -3646,11 +3775,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3646,11 +4004,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
          primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
              ? VK_INDEX_TYPE_UINT16
              : VK_INDEX_TYPE_UINT32);
@@ -2849,7 +4033,173 @@ index 4b9aaf2..aa6de22 100644
    // A memexport readback may await the queue, ending the submission, so the draw's scratch
    // buffer must be released first.
    guest_dma_index_scratch_buffer = ScratchBufferAcquisition();
-@@ -4772,6 +4903,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -3671,7 +4031,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       memexport_total_size += memexport_range.size_bytes;
+     }
+     if (memexport_total_size) {
+-      if (GetXenosSettings().readback_memexport_fast.Get()) {
++      if (GetVulkanSettings().late_memexport_readback.Get() &&
++          IssueDrawMemexportLateReadback(memexport_total_size)) {
++        // Reaches guest memory with the submission's completion.
++      } else if (GetXenosSettings().readback_memexport_fast.Get()) {
+         IssueDrawMemexportReadbackFastPath(memexport_total_size);
+       } else {
+         IssueDrawMemexportReadbackFullPath(memexport_total_size);
+@@ -3763,6 +4126,119 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size)
+   return true;
+ }
+ 
++bool VulkanCommandProcessor::CreateLateReadback(LateReadback& readback) {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
++          vulkan_device, kLateReadbackSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++          gpu::vulkan::objects::MemoryPurpose::kReadback, readback.buffer, readback.memory)) {
++    return false;
++  }
++  if (dfn.vkMapMemory(device, readback.memory, 0, VK_WHOLE_SIZE, 0, &readback.mapping) !=
++      VK_SUCCESS) {
++    dfn.vkDestroyBuffer(device, readback.buffer, nullptr);
++    dfn.vkFreeMemory(device, readback.memory, nullptr);
++    return false;
++  }
++  ++late_readbacks_created_;
++  return true;
++}
++
++bool VulkanCommandProcessor::IssueDrawMemexportLateReadback(u32 total_size) {
++  if (total_size > kLateReadbackSize) {
++    return false;
++  }
++  // The last one in the queue takes more until it is full.
++  if (late_readbacks_pending_.empty() ||
++      kLateReadbackSize - late_readbacks_pending_.back().used < total_size) {
++    if (!late_readbacks_pending_.empty()) {
++      // Lets the GPU begin with it, and frees what the submission uploaded once it is done.
++      EndSubmission(false);
++      CheckSubmissionFenceAndDeviceLoss(0);
++      if (late_readbacks_free_.empty() && late_readbacks_created_ >= kLateReadbackCount) {
++        CheckSubmissionFenceAndDeviceLoss(late_readbacks_pending_.front().submission);
++      }
++      if (!BeginSubmission(true)) {
++        return true;
++      }
++    }
++    LateReadback readback;
++    if (!late_readbacks_free_.empty()) {
++      readback = std::move(late_readbacks_free_.back());
++      late_readbacks_free_.pop_back();
++    } else if (!CreateLateReadback(readback)) {
++      return false;
++    }
++    late_readbacks_pending_.push_back(std::move(readback));
++  }
++
++  LateReadback& readback = late_readbacks_pending_.back();
++  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
++  SubmitBarriers(true);
++  const u32 first_offset = readback.used;
++  for (const draw_state::MemExportRange& range : memexport_ranges_) {
++    VkBufferCopy region = {};
++    region.srcOffset = range.base_address_dwords << 2;
++    region.dstOffset = readback.used;
++    region.size = range.size_bytes;
++    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback.buffer, 1,
++                                             &region);
++    readback.ranges.push_back({range.base_address_dwords << 2, range.size_bytes, readback.used});
++    readback.used += range.size_bytes;
++  }
++  PushBufferMemoryBarrier(readback.buffer, first_offset, total_size, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                          VK_ACCESS_HOST_READ_BIT);
++  readback.submission = GetCurrentSubmission();
++  return true;
++}
++
++void VulkanCommandProcessor::FinishLateReadback(LateReadback& readback) {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  VkMappedMemoryRange memory_range = {};
++  memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++  memory_range.memory = readback.memory;
++  memory_range.size = VK_WHOLE_SIZE;
++  vulkan_device->GetFunctions().vkInvalidateMappedMemoryRanges(vulkan_device->GetDevice(), 1,
++                                                               &memory_range);
++  const u8* data = static_cast<const u8*>(readback.mapping);
++  for (const LateReadback::Range& range : readback.ranges) {
++    if (u8* destination = GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
++                                                  range.start, range.length)) {
++      shared_memory_->WriteBackGPUPages(range.start, range.length, data + range.offset,
++                                        destination);
++    }
++  }
++  readback.ranges.clear();
++  readback.used = 0;
++}
++
++void VulkanCommandProcessor::CompleteLateReadbacks() {
++  while (!late_readbacks_pending_.empty() &&
++         late_readbacks_pending_.front().submission <= submission_completed_) {
++    LateReadback readback = std::move(late_readbacks_pending_.front());
++    late_readbacks_pending_.pop_front();
++    FinishLateReadback(readback);
++    late_readbacks_free_.push_back(std::move(readback));
++  }
++}
++
++void VulkanCommandProcessor::ShutdownLateReadbacks() {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  const auto destroy = [&](const LateReadback& readback) {
++    dfn.vkDestroyBuffer(device, readback.buffer, nullptr);
++    dfn.vkFreeMemory(device, readback.memory, nullptr);
++  };
++  std::ranges::for_each(late_readbacks_pending_, destroy);
++  std::ranges::for_each(late_readbacks_free_, destroy);
++  late_readbacks_pending_.clear();
++  late_readbacks_free_.clear();
++  late_readbacks_created_ = 0;
++}
++
+ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
+   if (!total_size || memexport_ranges_.empty()) {
+     return true;
+@@ -3911,6 +4387,19 @@ bool VulkanCommandProcessor::IssueCopy() {
+   if (!BeginSubmission(true)) {
+     return false;
+   }
++  // The render pass is over after a resolve, the cheapest point to split a frame at.
++  struct SplitScope {
++    VulkanCommandProcessor& processor;
++    ~SplitScope() {
++      const i32 limit = processor.GetVulkanSettings().draws_per_submission.Get();
++      if (limit > 0 && processor.submission_open_ && !processor.active_occlusion_query_.valid &&
++          processor.submission_draws_ >= static_cast<u32>(limit) &&
++          processor.CanEndSubmissionImmediately()) {
++        processor.EndSubmission(false);
++      }
++    }
++  };
++  SplitScope split_scope{*this};
+   struct DebugMarkerScope {
+     VulkanCommandProcessor& processor;
+     ~DebugMarkerScope() { processor.PopDebugMarker(); }
+@@ -4683,6 +5172,9 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+     command_buffers_submitted_.pop_front();
+   }
+ 
++  CompleteLateReadbacks();
++  pass_timer_.Complete(submission_completed_);
++
+   shared_memory_->CompletedSubmissionUpdated();
+ 
+   primitive_processor_->CompletedSubmissionUpdated();
+@@ -4769,9 +5261,12 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+ 
+   if (!submission_open_) {
+     submission_open_ = true;
++    submission_draws_ = 0;
  
      // The deferred command buffer submits to the real one at the end, after async pipelines finish.
      deferred_command_buffer_.Reset();
@@ -2858,7 +4208,7 @@ index 4b9aaf2..aa6de22 100644
  #ifdef REXGLUE_ENABLE_PROFILING
      deferred_command_buffer_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
  #endif
-@@ -4825,6 +4958,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4825,6 +5320,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
  
      // Pool pages are reclaimed per frame because small submissions may reuse them.
      uniform_buffer_pool_->Reclaim(frame_completed_);
@@ -2867,7 +4217,7 @@ index 4b9aaf2..aa6de22 100644
      while (!single_transient_descriptors_used_.empty()) {
        const UsedSingleTransientDescriptor& used_transient_descriptor =
            single_transient_descriptors_used_.front();
-@@ -4961,6 +5096,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -4961,6 +5458,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
      shared_memory_->EndSubmission();
  
      uniform_buffer_pool_->FlushWrites();
@@ -2876,15 +4226,39 @@ index 4b9aaf2..aa6de22 100644
  
      if (!sparse_memory_binds_.empty()) {
        sparse_buffer_bind_infos_temp_.clear();
-@@ -5040,6 +5177,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5040,7 +5539,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                                          deferred_command_buffer_.GetProfileZones().GetZoneCount(),
                                          &kSubmissionLocation);
  #endif
-+    deferred_upload_command_buffer_.Execute(command_buffer.buffer);
-     deferred_command_buffer_.Execute(command_buffer.buffer);
+-    deferred_command_buffer_.Execute(command_buffer.buffer);
++    PassTimer* const timer = pass_timer_.IsTiming() ? &pass_timer_ : nullptr;
++    if (timer) {
++      timer->BeginCommandBuffer(command_buffer.buffer);
++    }
++    deferred_upload_command_buffer_.Execute(command_buffer.buffer, timer);
++    deferred_command_buffer_.Execute(command_buffer.buffer, timer);
++    if (timer) {
++      timer->EndCommandBuffer(command_buffer.buffer);
++    }
  #ifdef REXGLUE_ENABLE_PROFILING
      gpu_profile_zones_->EndSubmission();
-@@ -5140,6 +5278,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+ #endif
+@@ -5117,6 +5624,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     frame_open_ = false;
+     // The frame's last submission is the one that ended.
+     closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
++    pass_timer_.EndFrame(GetCurrentSubmission() - 1);
++    if (const i32 seconds = GetVulkanSettings().time_passes_seconds.Get(); seconds > 0) {
++      const u64 now = rex::Clock::QueryHostUptimeMillis();
++      if (now >= pass_timer_due_) {
++        pass_timer_due_ = now + static_cast<u64>(seconds) * 1000;
++        pass_timer_.StartFrame();
++      }
++    }
+ 
+     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
+       cache_clear_requested_ = false;
+@@ -5140,6 +5655,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        ClearTransientDescriptorPools();
  
        uniform_buffer_pool_->ClearCache();
@@ -2893,7 +4267,7 @@ index 4b9aaf2..aa6de22 100644
  
        texture_cache_->ClearCache();
  
-@@ -5730,13 +5870,19 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+@@ -5730,13 +6247,19 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
             primitive_processing_result.line_loop_closing_index;
    system_constants_.line_loop_closing_index = primitive_processing_result.line_loop_closing_index;
  
@@ -2919,7 +4293,7 @@ index 4b9aaf2..aa6de22 100644
  
    // The shader knows only the total plane count, so used user clip planes pack tightly.
    if (!pa_cl_clip_cntl.clip_disable) {
-@@ -5992,14 +6138,206 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+@@ -5992,14 +6515,206 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
    }
  }
  
@@ -3127,13 +4501,32 @@ index 4b9aaf2..aa6de22 100644
    // The float constant base addresses and ranges are hardcoded, none differ on the console.
    REX_ASSERT(regs[std::to_underlying(xenos::Register::SQ_VS_CONST)] == 0x000FF000 ||
               regs[std::to_underlying(xenos::Register::SQ_VS_CONST)] == 0x00000000);
-@@ -6036,10 +6374,52 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6036,10 +6751,71 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
    }
  
 +  constexpr u32 kSlotBuffersMask =
 +      (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex) |
 +      (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
++  // The sets below fit the shaders' textures. A pipeline made for other counts can't use them, and
++  // writing to a set of the wrong size makes drivers write anywhere.
++  if (current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesPixelRef() !=
++          GetTextureDescriptorSetLayout(false, texture_count_pixel, sampler_count_pixel,
++                                        texture_slots) ||
++      current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesVertexRef() !=
++          GetTextureDescriptorSetLayout(true, texture_count_vertex, sampler_count_vertex, false)) {
++    if (layout_mismatches_logged_ < 20) {
++      ++layout_mismatches_logged_;
++      REXGPU_ERROR(
++          "A pipeline does not fit its shaders, so a draw is left out. VS {:016X} textures {} "
++          "samplers {}, PS {:016X} textures {} samplers {}, slots {} {}",
++          vertex_shader->GetUcodeDataHash(), texture_count_vertex, sampler_count_vertex,
++          pixel_shader ? pixel_shader->GetUcodeDataHash() : 0, texture_count_pixel,
++          sampler_count_pixel, constant_slots, texture_slots);
++    }
++    return false;
++  }
++
 +  if ((!constant_slots && constant_slots_.slot) || constant_slots_.vertex_shader != vertex_shader ||
 +      constant_slots_.pixel_shader != pixel_shader ||
 +      constant_slots_.used_texture_mask != used_texture_mask) {
@@ -3180,7 +4573,7 @@ index 4b9aaf2..aa6de22 100644
      size_t uniform_buffer_alignment =
          static_cast<size_t>(vulkan_device->GetProperties().minUniformBufferOffsetAlignment);
      // The descriptors hold the page and the size, the offset is given at bind time.
-@@ -6061,153 +6441,208 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6061,153 +6837,213 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      };
      if (!(current_constant_buffers_up_to_date_ &
            (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem))) {
@@ -3282,7 +4675,10 @@ index 4b9aaf2..aa6de22 100644
 +      const bool same_group = slots.frame == frame_current_ && slots.float_size == float_size &&
 +                              slots.other_fetches == other_fetches_scratch_ &&
 +                              slots.texture_slots == texture_slots &&
-+                              (!texture_slots || slots.texture_submission == GetCurrentSubmission());
++                              (!texture_slots ||
++                               (slots.texture_submission == GetCurrentSubmission() &&
++                                slots.texture_count == texture_count_pixel &&
++                                slots.sampler_count == sampler_count_pixel));
 +      const bool same_slot =
 +          same_group && (constant_slots || !slots.slot) && same_textures &&
 +          slots.vertex_fetches == vertex_fetches_scratch_ &&
@@ -3330,6 +4726,8 @@ index 4b9aaf2..aa6de22 100644
 +        slots.texture_slots = texture_slots;
 +        if (texture_slots) {
 +          slots.texture_submission = GetCurrentSubmission();
++          slots.texture_count = texture_count_pixel;
++          slots.sampler_count = sampler_count_pixel;
 +          slots.textures.assign(pixel_images.begin(), pixel_images.end());
 +          if (!WriteTextureSlot(texture_count_pixel, sampler_count_pixel)) {
 +            slots.frame = 0;
@@ -3514,7 +4912,25 @@ index 4b9aaf2..aa6de22 100644
    if (has_vertex_textures &&
        !kept_texture_descriptors_[0].Matches(
            texture_count_vertex, sampler_count_vertex,
-@@ -6360,19 +6795,15 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6282,7 +7118,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+         write_descriptor_sets.data() + write_descriptor_set_count;
+     u32 texture_descriptor_set_write_count = WriteTransientTextureBindings(
+         true, texture_count_vertex, sampler_count_vertex,
+-        current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesVertexRef(),
++        GetTextureDescriptorSetLayout(true, texture_count_vertex, sampler_count_vertex, false),
+         descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
+         descriptor_write_image_info_.data() + vertex_sampler_image_info_offset, write_textures);
+     if (!texture_descriptor_set_write_count) {
+@@ -6298,7 +7134,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+         write_descriptor_sets.data() + write_descriptor_set_count;
+     u32 texture_descriptor_set_write_count = WriteTransientTextureBindings(
+         false, texture_count_pixel, sampler_count_pixel,
+-        current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesPixelRef(),
++        GetTextureDescriptorSetLayout(false, texture_count_pixel, sampler_count_pixel, false),
+         descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
+         descriptor_write_image_info_.data() + pixel_sampler_image_info_offset, write_textures);
+     if (!texture_descriptor_set_write_count) {
+@@ -6360,19 +7196,15 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    return true;
  }
  
@@ -3539,7 +4955,7 @@ index 4b9aaf2..aa6de22 100644
    VkDescriptorSet texture_descriptor_set;
    auto textures_free_it =
        texture_transient_descriptor_sets_free_.find(texture_descriptor_set_layout_key);
-@@ -6387,19 +6818,19 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
+@@ -6387,19 +7219,19 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
        VkDescriptorPoolSize& texture_descriptor_count =
            texture_descriptor_counts[texture_descriptor_counts_count++];
        texture_descriptor_count.type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -3562,7 +4978,7 @@ index 4b9aaf2..aa6de22 100644
      }
    }
    UsedTextureTransientDescriptorSet& used_texture_descriptor_set =
-@@ -6408,6 +6839,55 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
+@@ -6408,6 +7240,55 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
    used_texture_descriptor_set.layout = texture_descriptor_set_layout_key;
    used_texture_descriptor_set.set = texture_descriptor_set;
    REX_PERF_INC("texture_descriptor_sets_written");
@@ -3574,7 +4990,7 @@ index 4b9aaf2..aa6de22 100644
 +  if (!slots.slot) {
 +    slots.texture_set = AllocateTransientTextureBindings(
 +        false, texture_count, sampler_count, true,
-+        current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesPixelRef());
++        GetTextureDescriptorSetLayout(false, texture_count, sampler_count, true));
 +    if (slots.texture_set == VK_NULL_HANDLE) {
 +      return false;
 +    }
@@ -3619,10 +5035,26 @@ index 4b9aaf2..aa6de22 100644
    if (texture_count) {
      VkWriteDescriptorSet& descriptor_set_write =
 diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
-index 10e5078..c58779e 100644
+index 10e5078..abf8133 100644
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
-@@ -29,6 +29,7 @@
+@@ -11,6 +11,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <array>
+ #include <climits>
+ #include <cstdint>
+@@ -20,6 +21,7 @@
+ #include <string>
+ #include <string_view>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <utility>
+ #include <vector>
+ 
+@@ -29,6 +31,7 @@
  #include "gpu/xenos/pipeline/shader/spirv_translator.h"
  #include <rex/utility.h>
  #include <rex/xenos/register.h>
@@ -3630,7 +5062,7 @@ index 10e5078..c58779e 100644
  #include "gpu/xenos/draw_state.h"
  #include "gpu/xenos/vulkan/constant_buffer_binding.h"
  #include "gpu/xenos/vulkan/deferred_command_buffer.h"
-@@ -158,6 +159,12 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -158,6 +161,12 @@ class VulkanCommandProcessor : public CommandProcessor {
      return deferred_command_buffer_;
    }
  
@@ -3643,7 +5075,7 @@ index 10e5078..c58779e 100644
    bool IsSubmissionOpen() const { return submission_open_; }
    u64 GetCurrentSubmission() const {
      return submission_completed_ + static_cast<u64>(submissions_in_flight_fences_.size()) + 1;
-@@ -241,11 +248,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -241,11 +250,11 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    // The returned reference is valid until a cache clear.
    VkDescriptorSetLayout GetTextureDescriptorSetLayout(bool is_vertex, size_t texture_count,
@@ -3657,7 +5089,7 @@ index 10e5078..c58779e 100644
  
    /**
     * Returns a temporary GPU side buffer within a submission for tasks like texture untiling and
-@@ -331,8 +338,10 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -331,8 +340,10 @@ class VulkanCommandProcessor : public CommandProcessor {
         * references.
         */
        u32 texture_count : 16;
@@ -3669,7 +5101,7 @@ index 10e5078..c58779e 100644
      };
  
      TextureDescriptorSetLayoutKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-@@ -351,7 +360,8 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -351,7 +362,8 @@ class VulkanCommandProcessor : public CommandProcessor {
      struct {
        // Pixel textures occupy the low bits because they vary more often.
        u16 texture_count_pixel;
@@ -3679,7 +5111,7 @@ index 10e5078..c58779e 100644
        u16 texture_count_vertex;
        u16 sampler_count_vertex;
      };
-@@ -535,7 +545,22 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -535,7 +547,22 @@ class VulkanCommandProcessor : public CommandProcessor {
        bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
        const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
        xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask);
@@ -3703,7 +5135,7 @@ index 10e5078..c58779e 100644
    /**
     * Allocates a descriptor set and fills one or two VkWriteDescriptorSet entries for images and
     * samplers.
-@@ -548,6 +573,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -548,6 +575,9 @@ class VulkanCommandProcessor : public CommandProcessor {
                                      const VkDescriptorImageInfo* texture_image_info,
                                      const VkDescriptorImageInfo* sampler_image_info,
                                      VkWriteDescriptorSet* descriptor_set_writes_out);
@@ -3713,7 +5145,20 @@ index 10e5078..c58779e 100644
  
    bool device_lost_ = false;
  
-@@ -593,6 +621,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -570,6 +600,12 @@ class VulkanCommandProcessor : public CommandProcessor {
+   static constexpr u32 kMaxFramesInFlight = 3;
+   bool frame_open_ = false;
+   bool frame_used_async_placeholder_pipeline_ = false;
++  /** Frames not presented in a row because of it, and in all. */
++  u32 held_frames_ = 0;
++  u32 held_frames_total_ = 0;
++  /** For the frame_rate_limit setting. */
++  std::chrono::steady_clock::time_point next_swap_time_;
++  u32 incomplete_frames_shown_ = 0;
+   u64 frame_current_ = 1;
+ 
+   /**
+@@ -593,6 +629,7 @@ class VulkanCommandProcessor : public CommandProcessor {
    std::vector<CommandBuffer> command_buffers_writable_;
    std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
    DeferredCommandBuffer deferred_command_buffer_;
@@ -3721,7 +5166,7 @@ index 10e5078..c58779e 100644
  
    std::vector<VkSparseMemoryBind> sparse_memory_binds_;
    std::vector<SparseBufferBind> sparse_buffer_binds_;
-@@ -643,6 +672,88 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -643,6 +680,91 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
  
@@ -3752,6 +5197,9 @@ index 10e5078..c58779e 100644
 +    bool texture_slots = false;
 +    u64 texture_submission = 0;
 +    VkDescriptorSet texture_set = VK_NULL_HANDLE;
++    /** What the set was allocated for. Slots of other counts would be outside of it. */
++    u32 texture_count = 0;
++    u32 sampler_count = 0;
 +    size_t float_size = 0;
 +    VkBuffer float_buffer = VK_NULL_HANDLE;
 +    VkBuffer fetch_buffer = VK_NULL_HANDLE;
@@ -3810,6 +5258,65 @@ index 10e5078..c58779e 100644
    std::unique_ptr<VulkanRenderTargetCache> render_target_cache_;
  
    std::unique_ptr<VulkanPipelineCache> pipeline_cache_;
+@@ -765,6 +887,58 @@ class VulkanCommandProcessor : public CommandProcessor {
+   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
+   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+ 
++  /** Host memory that takes copies of memexport writes on their way to guest memory. */
++  struct LateReadback {
++    struct Range {
++      u32 start;
++      u32 length;
++      u32 offset;
++    };
++    VkBuffer buffer = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    void* mapping = nullptr;
++    u32 used = 0;
++    /** The last submission that copies to it. */
++    u64 submission = 0;
++    std::vector<Range> ranges;
++  };
++  /**
++   * Many draws share a buffer, and there are few of them: a title that loads exports thousands of
++   * textures within one frame, and one buffer for each took all memory of a phone.
++   */
++  static constexpr u32 kLateReadbackSize = u32{8} << 20;
++  static constexpr size_t kLateReadbackCount = 6;
++  /**
++   * Records the copy of the last draw's memexport ranges. When all buffers are in flight, it waits
++   * for the oldest. Returns false if the ranges are too large or there is no memory.
++   */
++  bool IssueDrawMemexportLateReadback(u32 total_size);
++  bool CreateLateReadback(LateReadback& readback);
++  void FinishLateReadback(LateReadback& readback);
++  void CompleteLateReadbacks();
++  void ShutdownLateReadbacks();
++  std::deque<LateReadback> late_readbacks_pending_;
++  std::vector<LateReadback> late_readbacks_free_;
++  size_t late_readbacks_created_ = 0;
++
++  /**
++   * Hands work over and waits for the GPU before a draw when what is in flight takes much memory.
++   * The memory it uses is only free again once a submission completes, and a title that loads puts
++   * thousands of draws and uploads into one.
++   */
++  void LimitMemoryInFlight();
++  void LogMemoryChanges();
++  /** Upload pages at the last wait. Pools keep pages, so only growth beyond it matters. */
++  u64 upload_pages_waited_ = 0;
++  std::array<u64, 4> memory_logged_mb_ = {};
++  PassTimer pass_timer_;
++  u64 pass_timer_due_ = 0;
++
++  /** Draws recorded since the last submission. */
++  u32 submission_draws_ = 0;
++  u32 layout_mismatches_logged_ = 0;
++  std::unordered_set<u64> looping_shaders_seen_;
++
+ #ifdef REXGLUE_ENABLE_PROFILING
+   std::unique_ptr<gpu::vulkan::VulkanProfileZones> gpu_profile_zones_ =
+       std::make_unique<gpu::vulkan::VulkanProfileZones>();
 diff --git a/src/gpu/xenos/vulkan/constant_buffer_binding.h b/src/gpu/xenos/vulkan/constant_buffer_binding.h
 index 4f97969..97a581e 100644
 --- a/src/gpu/xenos/vulkan/constant_buffer_binding.h
@@ -3825,7 +5332,7 @@ index 4f97969..97a581e 100644
    const u32* GetOffsets() const { return offsets_.data(); }
  
 diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
-index 3415503..657f9dc 100644
+index 3415503..49f317b 100644
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 @@ -9,6 +9,7 @@
@@ -3836,14 +5343,15 @@ index 3415503..657f9dc 100644
  #include <cstddef>
  #include <cstdint>
  #include <cstring>
-@@ -29,6 +30,111 @@ DeferredCommandBuffer::DeferredCommandBuffer(const VulkanCommandProcessor& comma
+@@ -29,9 +30,114 @@ DeferredCommandBuffer::DeferredCommandBuffer(const VulkanCommandProcessor& comma
  
  void DeferredCommandBuffer::Reset() {
    command_stream_.Clear();
 +  index_list_buffer_ = VK_NULL_HANDLE;
 +  index_list_end_ = 0;
-+}
-+
+ }
+ 
+-void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
 +bool DeferredCommandBuffer::IsOnlyPipelineAndSet(size_t begin, u32 set) const {
 +  const uintmax_t* const data = command_stream_.Data();
 +  for (size_t i = begin; i < command_stream_.Size();) {
@@ -3945,9 +5453,12 @@ index 3415503..657f9dc 100644
 +  }
 +  return {{static_cast<i32>(left), static_cast<i32>(top)},
 +          {static_cast<u32>(right - left), static_cast<u32>(bottom - top)}};
- }
++}
++
++void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTimer* timer) {
+   REX_PROFILE_SCOPE("Command list writing");
  
- void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+   const gpu::vulkan::VulkanDevice::Functions& dfn =
 @@ -48,6 +154,8 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
    };
    const uintmax_t* stream = command_stream_.Data();
@@ -3957,7 +5468,47 @@ index 3415503..657f9dc 100644
    while (stream_remaining) {
      const CommandHeader& header = *reinterpret_cast<const CommandHeader*>(stream);
      stream += kCommandHeaderSizeElements;
-@@ -221,6 +329,12 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+@@ -72,6 +180,10 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+         } else {
+           render_pass_begin_info.pClearValues = nullptr;
+         }
++        if (timer) {
++          timer->Mark(command_buffer, args.work, args.render_area.extent.width,
++                      args.render_area.extent.height, 0, false);
++        }
+         dfn.vkCmdBeginRenderPass(command_buffer, &render_pass_begin_info, args.contents);
+       } break;
+ 
+@@ -172,18 +284,28 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+ 
+       case Command::kVkDispatch: {
+         auto& args = *reinterpret_cast<const ArgsVkDispatch*>(stream);
++        if (timer) {
++          timer->Mark(command_buffer, args.work, args.group_count_x, args.group_count_y, args.detail,
++                      false);
++        }
+         dfn.vkCmdDispatch(command_buffer, args.group_count_x, args.group_count_y,
+                           args.group_count_z);
+       } break;
+ 
+       case Command::kVkDraw: {
+         auto& args = *reinterpret_cast<const ArgsVkDraw*>(stream);
++        if (timer) {
++          timer->CountDraw();
++        }
+         dfn.vkCmdDraw(command_buffer, args.vertex_count, args.instance_count, args.first_vertex,
+                       args.first_instance);
+       } break;
+ 
+       case Command::kVkDrawIndexed: {
+         auto& args = *reinterpret_cast<const ArgsVkDrawIndexed*>(stream);
++        if (timer) {
++          timer->CountDraw();
++        }
+         dfn.vkCmdDrawIndexed(command_buffer, args.index_count, args.instance_count,
+                              args.first_index, args.vertex_offset, args.first_instance);
+       } break;
+@@ -221,12 +343,23 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
          rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
          rendering_info.flags = args.flags;
          rendering_info.renderArea = args.render_area;
@@ -3970,7 +5521,18 @@ index 3415503..657f9dc 100644
          rendering_info.layerCount = args.layer_count;
          rendering_info.viewMask = args.view_mask;
          rendering_info.colorAttachmentCount = args.color_attachment_count;
-@@ -327,6 +441,9 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+         rendering_info.pColorAttachments = color_attachments;
+         rendering_info.pDepthAttachment = depth_attachment;
+         rendering_info.pStencilAttachment = stencil_attachment;
++        if (timer) {
++          timer->Mark(command_buffer, args.work, args.render_area.extent.width,
++                      rendering_info.renderArea.extent.height, args.color_attachment_count,
++                      args.has_depth_attachment);
++        }
+         dfn.vkCmdBeginRendering(command_buffer, &rendering_info);
+       } break;
+ 
+@@ -327,6 +460,9 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
  
        case Command::kVkSetScissor: {
          auto& args = *reinterpret_cast<const ArgsVkSetScissor*>(stream);
@@ -3980,11 +5542,45 @@ index 3415503..657f9dc 100644
          dfn.vkCmdSetScissor(command_buffer, args.first_scissor, args.scissor_count,
                              reinterpret_cast<const VkRect2D*>(
                                  reinterpret_cast<const u8*>(stream) +
+@@ -449,6 +585,7 @@ void DeferredCommandBuffer::CmdVkBeginRendering(const VkRenderingInfo* rendering
+   args.color_attachment_count = rendering_info->colorAttachmentCount;
+   args.has_depth_attachment = rendering_info->pDepthAttachment != nullptr;
+   args.has_stencil_attachment = rendering_info->pStencilAttachment != nullptr;
++  args.work = pass_work_;
+ 
+   if (rendering_info->colorAttachmentCount) {
+     std::memcpy(args_ptr + color_attachments_offset, rendering_info->pColorAttachments,
 diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulkan/deferred_command_buffer.h
-index 6f19f47..bc70bbb 100644
+index 6f19f47..5ec56ef 100644
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
-@@ -107,6 +107,81 @@ class DeferredCommandBuffer {
+@@ -19,6 +19,7 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/math.h>
++#include "gpu/xenos/vulkan/pass_timer.h"
+ #include "gpu/xenos/host/vulkan/api.h"
+ #include "gpu/xenos/host/deferred_stream.h"
+ #ifdef REXGLUE_ENABLE_PROFILING
+@@ -35,7 +36,8 @@ class DeferredCommandBuffer {
+                         size_t initial_size_bytes = size_t{1024} * 1024);
+ 
+   void Reset();
+-  void Execute(VkCommandBuffer command_buffer);
++  /** @param timer Times the passes, may be null. */
++  void Execute(VkCommandBuffer command_buffer, PassTimer* timer = nullptr);
+ 
+   /** Debug utils labels, which Execute drops when the instance lacks VK_EXT_debug_utils. */
+   void CmdVkBeginDebugUtilsLabel(std::string_view label) {
+@@ -65,6 +67,7 @@ class DeferredCommandBuffer {
+     args.render_area = render_pass_begin->renderArea;
+     args.clear_value_count = clear_value_count;
+     args.contents = contents;
++    args.work = pass_work_;
+     if (clear_value_count) {
+       std::memcpy(args_ptr + clear_values_offset, render_pass_begin->pClearValues,
+                   sizeof(VkClearValue) * clear_value_count);
+@@ -107,6 +110,81 @@ class DeferredCommandBuffer {
      args.buffer = buffer;
      args.offset = offset;
      args.index_type = index_type;
@@ -4066,20 +5662,33 @@ index 6f19f47..bc70bbb 100644
    }
  
    void CmdVkBindPipeline(VkPipelineBindPoint pipeline_bind_point, VkPipeline pipeline) {
-@@ -241,6 +316,12 @@ class DeferredCommandBuffer {
+@@ -241,12 +319,24 @@ class DeferredCommandBuffer {
      args.flags = flags;
    }
  
+-  void CmdVkDispatch(u32 group_count_x, u32 group_count_y, u32 group_count_z) {
 +  /**
 +   * Promises that the next draws cover no pixel at or below this row, though their scissor may
 +   * allow it. Limits the render area. UINT32_MAX without a promise.
 +   */
 +  void SetDrawBottom(u32 bottom) { draw_bottom_ = bottom; }
 +
-   void CmdVkDispatch(u32 group_count_x, u32 group_count_y, u32 group_count_z) {
++  /** What the next render passes are for, only for timing. */
++  void SetPassWork(GPUWork work) { pass_work_ = work; }
++
++  void CmdVkDispatch(u32 group_count_x, u32 group_count_y, u32 group_count_z,
++                     GPUWork work = GPUWork::kOther, u32 detail = 0) {
      auto& args = *reinterpret_cast<ArgsVkDispatch*>(
          WriteCommand(Command::kVkDispatch, sizeof(ArgsVkDispatch)));
-@@ -254,6 +335,7 @@ class DeferredCommandBuffer {
+     args.group_count_x = group_count_x;
+     args.group_count_y = group_count_y;
+     args.group_count_z = group_count_z;
++    args.work = work;
++    args.detail = detail;
+   }
+ 
+   void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance) {
+@@ -254,6 +344,7 @@ class DeferredCommandBuffer {
      args.vertex_count = vertex_count;
      args.instance_count = instance_count;
      args.first_vertex = first_vertex;
@@ -4087,7 +5696,7 @@ index 6f19f47..bc70bbb 100644
      args.first_instance = first_instance;
    }
  
-@@ -265,6 +347,7 @@ class DeferredCommandBuffer {
+@@ -265,6 +356,7 @@ class DeferredCommandBuffer {
      args.instance_count = instance_count;
      args.first_index = first_index;
      args.vertex_offset = vertex_offset;
@@ -4095,7 +5704,32 @@ index 6f19f47..bc70bbb 100644
      args.first_instance = first_instance;
    }
  
-@@ -558,6 +641,7 @@ class DeferredCommandBuffer {
+@@ -452,6 +544,7 @@ class DeferredCommandBuffer {
+     VkRect2D render_area;
+     u32 clear_value_count;
+     VkSubpassContents contents;
++    GPUWork work;
+     // Followed by aligned optional VkClearValue[].
+     static_assert(alignof(VkClearValue) <= alignof(uintmax_t));
+   };
+@@ -464,6 +557,7 @@ class DeferredCommandBuffer {
+     u32 color_attachment_count;
+     bool has_depth_attachment;
+     bool has_stencil_attachment;
++    GPUWork work;
+     // Followed by a VkRenderingAttachmentInfo per color, then depth and stencil if present.
+     static_assert(alignof(VkRenderingAttachmentInfo) <= alignof(uintmax_t));
+   };
+@@ -551,6 +645,8 @@ class DeferredCommandBuffer {
+     u32 group_count_x;
+     u32 group_count_y;
+     u32 group_count_z;
++    GPUWork work;
++    u32 detail;
+   };
+ 
+   struct ArgsVkDraw {
+@@ -558,6 +654,7 @@ class DeferredCommandBuffer {
      u32 instance_count;
      u32 first_vertex;
      u32 first_instance;
@@ -4103,7 +5737,7 @@ index 6f19f47..bc70bbb 100644
    };
  
    struct ArgsVkDrawIndexed {
-@@ -566,6 +650,7 @@ class DeferredCommandBuffer {
+@@ -566,6 +663,7 @@ class DeferredCommandBuffer {
      u32 first_index;
      i32 vertex_offset;
      u32 first_instance;
@@ -4111,7 +5745,7 @@ index 6f19f47..bc70bbb 100644
    };
  
    struct ArgsVkEndQuery {
-@@ -639,10 +724,30 @@ class DeferredCommandBuffer {
+@@ -639,10 +737,31 @@ class DeferredCommandBuffer {
  
    void* WriteCommand(Command command, size_t arguments_size_bytes);
  
@@ -4130,6 +5764,7 @@ index 6f19f47..bc70bbb 100644
 +      (sizeof(ArgsVkDrawIndexed) + sizeof(uintmax_t) - 1) / sizeof(uintmax_t);
 +
 +  u32 draw_bottom_ = UINT32_MAX;
++  GPUWork pass_work_ = GPUWork::kDraws;
 +
    const VulkanCommandProcessor& command_processor_;
  
@@ -4142,21 +5777,268 @@ index 6f19f47..bc70bbb 100644
  #ifdef REXGLUE_ENABLE_PROFILING
    ProfileZones profile_zones_{command_stream_};
  #endif
+diff --git a/src/gpu/xenos/vulkan/pass_timer.cpp b/src/gpu/xenos/vulkan/pass_timer.cpp
+new file mode 100644
+index 0000000..d1d324b
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/pass_timer.cpp
+@@ -0,0 +1,148 @@
++#include "gpu/xenos/vulkan/pass_timer.h"
++
++#include <format>
++#include <string_view>
++
++#include <rex/logging/log_category.h>
++
++namespace rex::gpu {
++
++bool PassTimer::Initialize(const vulkan::VulkanDevice* device, u32 valid_bits) {
++  if (!valid_bits) {
++    return false;
++  }
++  VkQueryPoolCreateInfo info = {};
++  info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
++  info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++  info.queryCount = kMaxMarks;
++  if (device->GetFunctions().vkCreateQueryPool(device->GetDevice(), &info, nullptr, &pool_) !=
++      VK_SUCCESS) {
++    pool_ = VK_NULL_HANDLE;
++    return false;
++  }
++  device_ = device;
++  mask_ = valid_bits >= 64 ? ~u64{0} : (u64{1} << valid_bits) - 1;
++  return true;
++}
++
++void PassTimer::Shutdown() {
++  if (pool_ != VK_NULL_HANDLE) {
++    device_->GetFunctions().vkDestroyQueryPool(device_->GetDevice(), pool_, nullptr);
++    pool_ = VK_NULL_HANDLE;
++  }
++  timing_ = false;
++  last_submission_ = 0;
++}
++
++void PassTimer::StartFrame() {
++  if (pool_ == VK_NULL_HANDLE || timing_ || last_submission_) {
++    return;
++  }
++  timing_ = true;
++  pool_reset_ = false;
++  marks_.clear();
++}
++
++void PassTimer::EndFrame(u64 last_submission) {
++  if (timing_) {
++    timing_ = false;
++    last_submission_ = last_submission;
++  }
++}
++
++void PassTimer::BeginCommandBuffer(VkCommandBuffer command_buffer) {
++  if (timing_ && !pool_reset_) {
++    pool_reset_ = true;
++    device_->GetFunctions().vkCmdResetQueryPool(command_buffer, pool_, 0, kMaxMarks);
++  }
++}
++
++void PassTimer::Write(VkCommandBuffer command_buffer, const Work& work) {
++  if (!timing_ || !pool_reset_ || marks_.size() >= kMaxMarks) {
++    return;
++  }
++  device_->GetFunctions().vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                                              pool_, static_cast<u32>(marks_.size()));
++  marks_.push_back(work);
++}
++
++void PassTimer::Mark(VkCommandBuffer command_buffer, GPUWork work, u32 width, u32 height,
++                     u32 colors, bool depth) {
++  Write(command_buffer, {work, depth, false, width, height, colors, 0});
++}
++
++void PassTimer::EndCommandBuffer(VkCommandBuffer command_buffer) {
++  Write(command_buffer, {GPUWork::kOther, false, true, 0, 0, 0, 0});
++}
++
++void PassTimer::Complete(u64 completed_submission) {
++  if (!last_submission_ || completed_submission < last_submission_) {
++    return;
++  }
++  last_submission_ = 0;
++  if (marks_.size() < 2) {
++    return;
++  }
++  std::vector<u64> ticks(marks_.size());
++  if (device_->GetFunctions().vkGetQueryPoolResults(
++          device_->GetDevice(), pool_, 0, static_cast<u32>(ticks.size()),
++          ticks.size() * sizeof(u64), ticks.data(), sizeof(u64),
++          VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
++    return;
++  }
++  static constexpr const char* kNames[] = {"draws", "transfer", "resolve", "texload", "other"};
++  const f64 ms_per_tick = f64(device_->GetProperties().timestampPeriod) * 1.0e-6;
++  struct Sum {
++    f64 ms = 0;
++    u32 count = 0, draws = 0;
++  };
++  std::map<std::string, Sum> sums;
++  std::array<f64, 5> totals = {};
++  f64 total = 0;
++  std::string line;
++  for (size_t i = 0; i + 1 < marks_.size(); ++i) {
++    const Work& work = marks_[i];
++    if (work.is_end) {
++      continue;
++    }
++    const f64 ms = f64((ticks[i + 1] - ticks[i]) & mask_) * ms_per_tick;
++    const bool is_pass = work.work == GPUWork::kDraws || work.work == GPUWork::kTransfer;
++    const std::string label =
++        is_pass ? std::format("{} {} wide c{}d{}", kNames[size_t(work.work)], work.width,
++                              work.colors, int(work.depth))
++                : work.work == GPUWork::kTextureLoad
++                      ? std::format("texload format {} {}x{}", work.colors, work.width, work.height)
++                      : std::string(kNames[size_t(work.work)]);
++    Sum& sum = sums[label];
++    sum.ms += ms;
++    ++sum.count;
++    sum.draws += work.draws;
++    totals[size_t(work.work)] += ms;
++    total += ms;
++    // In the order of the frame, to compare with a dump of the same scene.
++    line += std::format(" {}{}x{}{}:{:.2f}", std::string_view(kNames[size_t(work.work)], 2),
++                        work.width, work.height,
++                        is_pass ? std::format("c{}d{}n{}", work.colors, int(work.depth), work.draws)
++                                : std::string(),
++                        ms);
++    if (line.size() > 900) {
++      REXGPU_INFO("GPU order{}", line);
++      line.clear();
++    }
++  }
++  if (!line.empty()) {
++    REXGPU_INFO("GPU order{}", line);
++  }
++  REXGPU_INFO(
++      "GPU frame {:.1f} ms: draws {:.1f}, transfers {:.1f}, resolves {:.1f}, texture loads {:.1f}, "
++      "other {:.1f}",
++      total, totals[0], totals[1], totals[2], totals[3], totals[4]);
++  std::vector<std::pair<std::string, Sum>> sorted(sums.begin(), sums.end());
++  std::ranges::sort(sorted, [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
++  for (size_t i = 0; i < sorted.size() && i < 24; ++i) {
++    REXGPU_INFO("GPU part {:6.2f} ms in {:3}, {} draws: {}", sorted[i].second.ms,
++                sorted[i].second.count, sorted[i].second.draws, sorted[i].first);
++  }
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/vulkan/pass_timer.h b/src/gpu/xenos/vulkan/pass_timer.h
+new file mode 100644
+index 0000000..f3c3356
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/pass_timer.h
+@@ -0,0 +1,70 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <map>
++#include <string>
++#include <vector>
++
++#include <rex/types.h>
++
++#include "gpu/xenos/host/vulkan/vulkan_device.h"
++
++namespace rex::gpu {
++
++/** What a render pass or a dispatch is for. */
++enum class GPUWork : u8 { kDraws, kTransfer, kResolve, kTextureLoad, kOther };
++
++/**
++ * Times each render pass and dispatch of one frame now and then with timestamps, for the log. A
++ * timestamp waits for the work before it, so the frame that is timed runs slower than others.
++ */
++class PassTimer {
++ public:
++  static constexpr u32 kMaxMarks = 2048;
++
++  bool Initialize(const vulkan::VulkanDevice* device, u32 valid_bits);
++  void Shutdown();
++
++  /** Starts to time the frame that begins. Does nothing while the results of another are due. */
++  void StartFrame();
++  /** The frame ends with this submission. */
++  void EndFrame(u64 last_submission);
++  bool IsTiming() const { return timing_; }
++
++  /** Outside render passes only, before the first mark of a submission. */
++  void BeginCommandBuffer(VkCommandBuffer command_buffer);
++  /** Before the pass or dispatch. */
++  void Mark(VkCommandBuffer command_buffer, GPUWork work, u32 width, u32 height, u32 colors,
++            bool depth);
++  void CountDraw() {
++    if (timing_ && !marks_.empty()) {
++      ++marks_.back().draws;
++    }
++  }
++  /** After the last work of a submission. */
++  void EndCommandBuffer(VkCommandBuffer command_buffer);
++
++  /** Writes the times to the log once the frame's last submission is complete. */
++  void Complete(u64 completed_submission);
++
++ private:
++  struct Work {
++    GPUWork work;
++    bool depth;
++    /** Only marks where a submission ends. */
++    bool is_end;
++    u32 width, height, colors, draws;
++  };
++  void Write(VkCommandBuffer command_buffer, const Work& work);
++
++  const vulkan::VulkanDevice* device_ = nullptr;
++  VkQueryPool pool_ = VK_NULL_HANDLE;
++  u64 mask_ = 0;
++  bool timing_ = false;
++  bool pool_reset_ = false;
++  u64 last_submission_ = 0;
++  std::vector<Work> marks_;
++};
++
++}  // namespace rex::gpu
 diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
-index aa88f61..406aeae 100644
+index aa88f61..f539388 100644
 --- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
 +++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
-@@ -771,6 +771,9 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
+@@ -100,6 +100,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
+   translator->SetScaledTextureOffsets(scaled_texture_offsets_);
+   translator->SetVertexMath(vertex_math_);
+   translator->SetTextureFetch(texture_fetch_);
++  translator->SetFastPixelMath(command_processor_.GetXenosSettings().fast_pixel_math.Get());
+   return translator;
+ }
+ 
+@@ -771,6 +772,18 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
          modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
        }
      }
-+    modification.pixel.plain_state =
-+        static_cast<u32>(command_processor_.GetVulkanSettings().specialize_plain_state.Get() &&
-+                         draw_state::IsPlainPixelState(shader, regs));
++    const draw_state::PlainPixelState plain_state =
++        command_processor_.GetVulkanSettings().specialize_plain_state.Get()
++            ? draw_state::GetPlainPixelState(shader, regs)
++            : draw_state::PlainPixelState();
++    if (plain_state.is_plain) {
++      if (!plain_state.odd_values) {
++        modification.pixel.plain_state = 1;
++      } else if (modification.CanHavePixelOddTextures()) {
++        modification.pixel.plain_state = 1;
++        modification.SetPixelOddTextures(plain_state.odd_values);
++      }
++    }
      // The command processor divides 16-bit fixed colors by 32 under the same condition.
      const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
          draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
-@@ -1690,7 +1693,11 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+@@ -1690,7 +1703,11 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
            .size(),
        static_cast<const VulkanShader&>(vertex_shader->GetShader())
            .GetSamplerBindingsAfterTranslation()
@@ -4256,10 +6138,66 @@ index 3a68423..c563f8c 100644
    std::deque<std::pair<VkBuffer, VkDeviceSize>> frame_index_buffers_;
  };
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
-index 05ae525..476ae3c 100644
+index 05ae525..6d101f2 100644
 --- a/src/gpu/xenos/vulkan/render_target_cache.cpp
 +++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
-@@ -4663,7 +4663,27 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+@@ -1244,7 +1244,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+                   sizeof(copy_shader_constants), &copy_shader_constants);
+             }
+             command_processor_.SubmitBarriers(true);
+-            command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1);
++            command_buffer.CmdVkDispatch(copy_group_count_x, copy_group_count_y, 1, GPUWork::kResolve);
+ 
+             texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
+                                               resolve_info.copy_dest_extent_length);
+@@ -1298,7 +1298,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+                                             VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                             sizeof(depth_clear_constants), &depth_clear_constants);
+           command_processor_.SubmitBarriers(true);
+-          command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
++          command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1,
++                                       GPUWork::kResolve);
+         }
+         if (clear_color) {
+           command_processor_.BindExternalComputePipeline(
+@@ -1318,7 +1319,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+                 sizeof(color_clear_constants), &color_clear_constants);
+           }
+           command_processor_.SubmitBarriers(true);
+-          command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1);
++          command_buffer.CmdVkDispatch(clear_group_count.first, clear_group_count.second, 1,
++                                       GPUWork::kResolve);
+         }
+         MarkEDRAMBufferModified();
+         cleared = true;
+@@ -1802,6 +1804,17 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
+     }
+     image_create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+   }
++  // Without the list, drivers have to expect any format, and Turnip then uses neither tiling nor
++  // compression.
++  const VkFormat view_formats[] = {image_create_info.format, transfer_format};
++  VkImageFormatListCreateInfo format_list = {};
++  if ((image_create_info.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
++      vulkan_device->GetExtensions().ext_1_2_KHR_image_format_list) {
++    format_list.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
++    format_list.viewFormatCount = static_cast<u32>(std::size(view_formats));
++    format_list.pViewFormats = view_formats;
++    image_create_info.pNext = &format_list;
++  }
+   if (image_create_info.format == VK_FORMAT_UNDEFINED) {
+     REXGPU_FAIL(nullptr, "VulkanRenderTargetCache: Unknown {} render target format {}",
+                 key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format));
+@@ -4318,7 +4331,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
+             static_cast<u32>(offsetof(HostDepthStoreConstants, rectangle)),
+             sizeof(host_depth_store_rectangle_constant), &host_depth_store_rectangle_constant);
+         command_processor_.SubmitBarriers(true);
+-        command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
++        command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1, GPUWork::kResolve);
+         MarkEDRAMBufferModified();
+       }
+     }
+@@ -4663,7 +4676,27 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
        VkRect2D transfer_scissor;
        transfer_scissor.offset.x = 0;
        transfer_scissor.offset.y = 0;
@@ -4288,6 +6226,15 @@ index 05ae525..476ae3c 100644
        command_processor_.SetScissor(transfer_scissor);
  
        for (auto it = current_transfer_invocations_.cbegin();
+@@ -5275,7 +5308,7 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
+       command_processor_.SubmitBarriers(true);
+       auto [group_count_x, group_count_y] = GetDirectResolveGroupCount(
+           dispatch.width_tiles, dispatch.height_tiles, rt_key.Is64bpp(), rt_key.msaa_samples);
+-      command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1);
++      command_buffer.CmdVkDispatch(group_count_x, group_count_y, 1, GPUWork::kResolve);
+     }
+   }
+   return true;
 diff --git a/src/gpu/xenos/vulkan/shared_memory.cpp b/src/gpu/xenos/vulkan/shared_memory.cpp
 index b3572ed..c147e77 100644
 --- a/src/gpu/xenos/vulkan/shared_memory.cpp
@@ -4666,6 +6613,83 @@ index 361de6f..50e17bf 100644
  };
  
  }  // namespace rex::gpu::vulkan
+diff --git a/src/gpu/xenos/vulkan/texture_cache.cpp b/src/gpu/xenos/vulkan/texture_cache.cpp
+index 98d0ec9..57bde2b 100644
+--- a/src/gpu/xenos/vulkan/texture_cache.cpp
++++ b/src/gpu/xenos/vulkan/texture_cache.cpp
+@@ -325,7 +325,7 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_consta
+ }
+ 
+ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
+-    const VulkanShader::SamplerBinding& binding) const {
++    const VulkanShader::SamplerBinding& binding, bool with_lod_bias) const {
+   const auto& regs = GetRegisterFile();
+   xenos::TextureFetch fetch = regs.GetTextureFetch(binding.fetch_constant);
+ 
+@@ -407,6 +407,9 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
+     parameters.mip_linear = 1;
+   }
+   parameters.aniso_filter = aniso_filter;
++  if (with_lod_bias) {
++    parameters.lod_bias = fetch.lod_bias;
++  }
+ 
+   return parameters;
+ }
+@@ -506,7 +509,8 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
+   sampler_create_info.addressModeU = kAddressModeMap[static_cast<u32>(parameters.clamp_x)];
+   sampler_create_info.addressModeV = kAddressModeMap[static_cast<u32>(parameters.clamp_y)];
+   sampler_create_info.addressModeW = kAddressModeMap[static_cast<u32>(parameters.clamp_z)];
+-  // LOD biasing is performed in shaders.
++  // The other shaders do the LOD biasing themselves.
++  sampler_create_info.mipLodBias = static_cast<f32>(parameters.lod_bias) / 32.0f;
+   if (parameters.aniso_filter != xenos::AnisoFilter::kDisabled) {
+     sampler_create_info.anisotropyEnable = VK_TRUE;
+     sampler_create_info.maxAnisotropy =
+@@ -693,6 +697,10 @@ bool VulkanTextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const
+       host_format_pair.format_signed.format == VK_FORMAT_UNDEFINED) {
+     return false;
+   }
++  if (command_processor_.GetVulkanSettings().separate_signed_textures.Get() &&
++      host_format_pair.format_unsigned.format != host_format_pair.format_signed.format) {
++    return true;
++  }
+   return key.linear_components || !host_format_pair.unsigned_signed_compatible;
+ }
+ 
+@@ -1201,7 +1209,8 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
+                                           &load_constants.host_offset);
+       }
+       command_processor_.SubmitBarriers(true);
+-      command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2]);
++      command_buffer.CmdVkDispatch(group_count_x, group_count_y, load_constants.size_blocks[2],
++                                   GPUWork::kTextureLoad, static_cast<u32>(guest_format));
+       load_constants.guest_offset += level_array_layer_stride_bytes_scaled;
+       load_constants.host_offset += static_cast<u32>(level_host_layout.layer_size_bytes);
+     }
+diff --git a/src/gpu/xenos/vulkan/texture_cache.h b/src/gpu/xenos/vulkan/texture_cache.h
+index 6da1f94..5f2f6dc 100644
+--- a/src/gpu/xenos/vulkan/texture_cache.h
++++ b/src/gpu/xenos/vulkan/texture_cache.h
+@@ -53,6 +53,8 @@ class VulkanTextureCache final : public TextureCache {
+       u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
+       /** Border W is 1, only set with a border clamp mode. */
+       u32 force_bc_w_to_max : 1;
++      /** In units of 1/32 level, for shaders that leave the bias of the fetch constant to it. */
++      i32 lod_bias : draw_state::kPlainPixelLODBiasBits;
+     };
+ 
+     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
+@@ -98,7 +100,8 @@ class VulkanTextureCache final : public TextureCache {
+   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
+                                               xenos::FetchOpDimension dimension, bool is_signed);
+ 
+-  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
++  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding,
++                                         bool with_lod_bias) const;
+ 
+   /**
+    * A kStorageBufferCompute set over all of shared memory, or VK_NULL_HANDLE if the device cannot
 diff --git a/src/gpu/xenos/xenos_counters.h b/src/gpu/xenos/xenos_counters.h
 index 06277ae..a67a656 100644
 --- a/src/gpu/xenos/xenos_counters.h
@@ -4681,6 +6705,38 @@ index 06277ae..a67a656 100644
      {"shared_memory_write_invalidations"},
      {"shared_memory_write_faults"},
      {"vertex_fetch_range_requests"},
+diff --git a/src/gpu/xenos/xenos_settings.h b/src/gpu/xenos/xenos_settings.h
+index a949d86..479e620 100644
+--- a/src/gpu/xenos/xenos_settings.h
++++ b/src/gpu/xenos/xenos_settings.h
+@@ -88,6 +88,15 @@ class XenosSettings : public SettingOwner {
+   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
+               "When draw resolution scaling is active, sample from the center of each scaled block "
+               "during resolve readback downscale");
++  REX_SETTING(bool, msaa_rectangles_as_1x, false,
++              "Draw 4x MSAA rectangles with no per pixel work, which titles clear with, to the same "
++              "samples of a surface without MSAA. Saves copies between the two surfaces");
++  REX_SETTING(bool, triangle_overwrites, false,
++              "Find out, on the CPU, whether a draw of one triangle covers everything that it may "
++              "draw to, so that the old contents need not be copied for it");
++  REX_SETTING(bool, rectangle_tile_ownership, false,
++              "For a rectangle that covers few EDRAM tiles, copy only those tiles to the surface it "
++              "is drawn to");
+   REX_SETTING(bool, readback_memexport_fast, true,
+               "Use fast double buffered memexport readback when possible, with automatic fallback "
+               "to full synchronous readback");
+@@ -100,6 +109,11 @@ class XenosSettings : public SettingOwner {
+               "How vertex shaders compute sums, products and compares. \"fast\" uses the host's "
+               "float math. \"exact\" gives the console's results, with more instructions",
+               Allowed("fast", "exact"), kRequiresRestart);
++  REX_SETTING(bool, fast_pixel_math, false,
++              "Pixel shaders use the host's fused multiply-add, minimum and maximum, and leave out "
++              "that 0 times infinity is 0 and the low precision of 1 / x and the like, which are "
++              "most of their instructions. Infinities become very large numbers in place of that",
++              kRequiresRestart);
+   REX_SETTING(std::string, texture_fetch, "fast",
+               "How texture fetches place their coordinates and round their results, and how DXT1, "
+               "DXT2_3, DXT4_5, DXN and DXT5A textures are decoded. \"fast\" uses the host's "
 diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver.cpp
 index b1e710b..9dc0c40 100644
 --- a/src/hid/sdl3/sdl3_input_driver.cpp
@@ -4796,6 +6852,406 @@ index e044c21..a2fca6f 100644
  REX_EXPORT_STUB(__imp__XamMoveFile);
  REX_EXPORT_STUB(__imp__XamNetworkStatusAddAddress);
  REX_EXPORT_STUB(__imp__XamNetworkStatusGetInformation);
+diff --git a/src/ui/prompt.cpp b/src/ui/prompt.cpp
+index 079513a..70189ac 100644
+--- a/src/ui/prompt.cpp
++++ b/src/ui/prompt.cpp
+@@ -1,10 +1,15 @@
+ #include "ui/prompt.h"
+ 
++#include <algorithm>
++#include <cmath>
++#include <filesystem>
+ #include <format>
++#include <system_error>
+ 
+ #include <imgui.h>
+ 
+ #include <rex/string/text.h>
++#include <rex/ui/ui_driver.h>
+ 
+ namespace rex::ui {
+ 
+@@ -12,10 +17,28 @@ namespace {
+ 
+ constexpr u32 kDefaultTextCapacity = 1024;
+ 
++/** The font of a file, added to the current context once, or null. */
++ImFont* GetFont(const std::string& path) {
++  static ImGuiContext* context = nullptr;
++  static ImFont* font = nullptr;
++  if (context != ImGui::GetCurrentContext()) {
++    context = ImGui::GetCurrentContext();
++    std::error_code error;
++    font = !path.empty() && std::filesystem::is_regular_file(path, error)
++               ? ImGui::GetIO().Fonts->AddFontFromFileTTF(path.c_str())
++               : nullptr;
++  }
++  return font;
++}
++
+ }  // namespace
+ 
+-PromptDialog::PromptDialog(PromptConfig config, PromptDone done)
+-    : config_(std::move(config)), done_(std::move(done)) {
++PromptDialog::PromptDialog(PromptConfig config, PromptDone done, std::function<u32()> held_buttons,
++                           std::string font_path)
++    : held_buttons_(std::move(held_buttons)),
++      font_path_(std::move(font_path)),
++      config_(std::move(config)),
++      done_(std::move(done)) {
+   if (config_.title.empty()) {
+     if (config_.text_input && !config_.body.empty()) {
+       config_.title = std::move(config_.body);
+@@ -31,6 +54,7 @@ PromptDialog::PromptDialog(PromptConfig config, PromptDone done)
+   } else {
+     buttons_ = config_.buttons.empty() ? std::vector<std::string>{"OK"} : config_.buttons;
+   }
++  selected_ = std::min(config_.default_button, static_cast<u32>(buttons_.size()) - 1);
+   label_ = std::format("{}###prompt{}", config_.title, reinterpret_cast<u64>(this));
+ }
+ 
+@@ -51,28 +75,83 @@ std::string PromptDialog::GetText() const {
+   return std::string(buffer_.data());
+ }
+ 
+-void PromptDialog::DrawButtons() {
++void PromptDialog::ReadGamepad() {
++  if (!held_buttons_ || config_.text_input) {
++    return;
++  }
++  const u32 held = held_buttons_();
++  const u32 pressed = held & ~held_;
++  const u32 released = held_ & ~held;
++  held_ = held;
++  const u32 count = static_cast<u32>(buttons_.size());
++  show_selection_ = (held & IUIDriver::kPromptGamepad) != 0;
++  if ((pressed & IUIDriver::kPromptPrevious) && selected_ > 0) {
++    --selected_;
++  }
++  if ((pressed & IUIDriver::kPromptNext) && selected_ + 1 < count) {
++    ++selected_;
++  }
++  if (pressed & IUIDriver::kPromptAccept) {
++    accept_pressed_ = true;
++  }
++  // On release, or the title would see the button held right after the prompt.
++  if ((released & IUIDriver::kPromptAccept) && accept_pressed_) {
++    ImGui::CloseCurrentPopup();
++    Choose(selected_, {});
++  }
++}
++
++void PromptDialog::DrawButtons(f32 unit) {
++  const ImGuiStyle& style = ImGui::GetStyle();
++  const f32 width = ImGui::GetContentRegionAvail().x;
++  const f32 spacing = 12 * unit;
++  const f32 count = static_cast<f32>(buttons_.size());
++  const f32 in_row = std::floor((width - spacing * (count - 1)) / count);
++  bool is_row = true;
++  for (const std::string& button : buttons_) {
++    is_row = is_row && ImGui::CalcTextSize(button.c_str()).x + 24 * unit <= in_row;
++  }
++  const ImVec4 text = style.Colors[ImGuiCol_Text];
++  const ImVec4 accent = style.Colors[ImGuiCol_ButtonHovered];
++  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(spacing, spacing));
+   for (size_t index = 0; index < buttons_.size(); ++index) {
+-    if (index != 0) {
++    if (is_row && index != 0) {
+       ImGui::SameLine();
+     }
+-    if (ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str())) {
++    const bool is_marked = show_selection_ && index == selected_;
++    const f32 brightness = 0.3f * accent.x + 0.59f * accent.y + 0.11f * accent.z;
++    ImGui::PushStyleColor(ImGuiCol_Text, is_marked && brightness > 0.5f
++                                             ? style.Colors[ImGuiCol_WindowBg]
++                                             : text);
++    ImGui::PushStyleColor(ImGuiCol_Button, is_marked ? accent : style.Colors[ImGuiCol_Button]);
++    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
++                          is_marked ? accent : style.Colors[ImGuiCol_Button]);
++    const bool is_chosen = ImGui::Button(std::format("{}##{}", buttons_[index], index).c_str(),
++                                         ImVec2(is_row ? in_row : width, 52 * unit));
++    ImGui::PopStyleColor(3);
++    if (is_chosen) {
++      ImGui::PopStyleVar();
+       ImGui::CloseCurrentPopup();
+       Choose(static_cast<u32>(index), {});
+       return;
+     }
+   }
++  ImGui::PopStyleVar();
+ }
+ 
+-void PromptDialog::DrawInput() {
++void PromptDialog::DrawInput(f32 unit) {
++  ImGui::SetNextItemWidth(-FLT_MIN);
+   const bool entered = ImGui::InputText("##body", buffer_.data(), buffer_.size(),
+                                         ImGuiInputTextFlags_EnterReturnsTrue);
++  const f32 spacing = 12 * unit;
++  const ImVec2 size((ImGui::GetContentRegionAvail().x - spacing) / 2, 52 * unit);
+   bool accepted = entered;
+-  if (ImGui::Button("OK")) {
++  ImGui::Dummy(ImVec2(0, 4 * unit));
++  if (ImGui::Button("OK", size)) {
+     accepted = true;
+   }
+-  ImGui::SameLine();
+-  if (ImGui::Button("Cancel")) {
++  ImGui::SameLine(0, spacing);
++  if (ImGui::Button("Cancel", size)) {
+     ImGui::CloseCurrentPopup();
+     Complete({});
+     closing_ = true;
+@@ -85,31 +164,60 @@ void PromptDialog::DrawInput() {
+ }
+ 
+ bool PromptDialog::Draw(ImGuiIO& io) {
+-  (void)io;
+   bool first_draw = false;
+   if (!opened_) {
+     ImGui::OpenPopup(label_.c_str());
+     opened_ = true;
+     first_draw = true;
+   }
+-  if (!ImGui::BeginPopupModal(label_.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
++  // The sizes are for a screen 480 units high, so they are for fingers on any screen.
++  const f32 unit = std::min(io.DisplaySize.x / 640, io.DisplaySize.y / 480);
++  const f32 width = std::min(520 * unit, io.DisplaySize.x - 32 * unit);
++  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x / 2, io.DisplaySize.y / 2), ImGuiCond_Always,
++                          ImVec2(0.5f, 0.5f));
++  ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0),
++                                      ImVec2(width, io.DisplaySize.y - 16 * unit));
++  ImGui::PushFont(GetFont(font_path_), 21 * unit);
++  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24 * unit, 20 * unit));
++  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * unit, 8 * unit));
++  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12 * unit, 8 * unit));
++  ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 6 * unit);
++  ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * unit);
++  ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, std::max(1.0f, 1.5f * unit));
++  const bool is_open = ImGui::BeginPopupModal(
++      label_.c_str(), nullptr,
++      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
++          ImGuiWindowFlags_NoSavedSettings);
++  ImGui::PopStyleVar(1);  // PopupBorderSize, the others also apply to the contents
++  if (is_open) {
++    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
++    ImGui::PushFont(nullptr, 25 * unit);
++    ImGui::TextWrapped("%s", config_.title.c_str());
++    ImGui::PopFont();
++    ImGui::PopStyleColor();
++    if (!config_.body.empty()) {
++      ImGui::TextWrapped("%s", config_.body.c_str());
++    }
++    ImGui::Dummy(ImVec2(0, 6 * unit));
++    if (first_draw && config_.text_input) {
++      ImGui::SetKeyboardFocusHere();
++    }
++    ReadGamepad();
++    if (closing_) {
++      // The gamepad chose.
++    } else if (config_.text_input) {
++      DrawInput(unit);
++    } else {
++      DrawButtons(unit);
++    }
++    ImGui::EndPopup();
++  }
++  ImGui::PopStyleVar(5);
++  ImGui::PopFont();
++  if (!is_open) {
+     Complete({});
+     closing_ = true;
+-    return false;
+-  }
+-  if (!config_.body.empty()) {
+-    ImGui::TextWrapped("%s", config_.body.c_str());
+-  }
+-  if (first_draw) {
+-    ImGui::SetKeyboardFocusHere();
+-  }
+-  if (config_.text_input) {
+-    DrawInput();
+-  } else {
+-    DrawButtons();
+   }
+-  ImGui::Spacing();
+-  ImGui::EndPopup();
+   return !closing_;
+ }
+ 
+diff --git a/src/ui/prompt.h b/src/ui/prompt.h
+index 72265c7..410759e 100644
+--- a/src/ui/prompt.h
++++ b/src/ui/prompt.h
+@@ -11,6 +11,7 @@
+ #pragma once
+ 
+ #include <concepts>
++#include <functional>
+ #include <string>
+ #include <type_traits>
+ #include <vector>
+@@ -60,7 +61,12 @@ class PromptDone : public rex::MoveOnly {
+ 
+ class PromptDialog final : public DialogBase {
+  public:
+-  PromptDialog(PromptConfig config, PromptDone done);
++  /**
++   * @param held_buttons Returns IUIDriver::PromptButtons.
++   * @param font_path As in Style::prompt_font.
++   */
++  PromptDialog(PromptConfig config, PromptDone done, std::function<u32()> held_buttons,
++               std::string font_path);
+   ~PromptDialog() override;
+ 
+   void Choose(u32 button, std::string text);
+@@ -70,9 +76,14 @@ class PromptDialog final : public DialogBase {
+ 
+  private:
+   void Complete(PromptResult result);
+-  void DrawButtons();
+-  void DrawInput();
+-
++  /** The buttons in a row, or below each other if their labels are long. */
++  void DrawButtons(f32 unit);
++  void DrawInput(f32 unit);
++  /** Moves the selection with a gamepad and chooses the selected button when it is let go. */
++  void ReadGamepad();
++
++  std::function<u32()> held_buttons_;
++  std::string font_path_;
+   PromptConfig config_;
+   PromptDone done_;
+   std::vector<std::string> buttons_;
+@@ -80,6 +91,11 @@ class PromptDialog final : public DialogBase {
+   std::string label_;
+   bool opened_ = false;
+   bool closing_ = false;
++  u32 selected_ = 0;
++  /** There is a gamepad, so the selected button is marked. */
++  bool show_selection_ = false;
++  u32 held_ = ~u32{0};
++  bool accept_pressed_ = false;
+ };
+ 
+ }  // namespace rex::ui
+diff --git a/src/ui/sdl3/sdl3_ui_driver.cpp b/src/ui/sdl3/sdl3_ui_driver.cpp
+index 0175ee8..f35312e 100644
+--- a/src/ui/sdl3/sdl3_ui_driver.cpp
++++ b/src/ui/sdl3/sdl3_ui_driver.cpp
+@@ -908,6 +908,39 @@ std::vector<platform::HostLocale> SDL3UIDriver::GetPreferredLocales() {
+   return GetSDLPreferredLocales();
+ }
+ 
++u32 SDL3UIDriver::GetPromptButtons() {
++  u32 held = 0;
++  int count = 0;
++  // The input driver has opened those that the title may use.
++  SDL_JoystickID* ids = SDL_GetGamepads(&count);
++  for (int i = 0; ids && i < count; ++i) {
++    SDL_Gamepad* gamepad = SDL_GetGamepadFromID(ids[i]);
++    if (!gamepad) {
++      continue;
++    }
++    held |= kPromptGamepad;
++    const auto is_held = [gamepad](SDL_GamepadButton button) {
++      return SDL_GetGamepadButton(gamepad, button);
++    };
++    const int x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX);
++    const int y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
++    constexpr int kTilt = 16000;
++    if (is_held(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || is_held(SDL_GAMEPAD_BUTTON_DPAD_UP) ||
++        x < -kTilt || y < -kTilt) {
++      held |= kPromptPrevious;
++    }
++    if (is_held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || is_held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) ||
++        x > kTilt || y > kTilt) {
++      held |= kPromptNext;
++    }
++    if (is_held(SDL_GAMEPAD_BUTTON_SOUTH)) {
++      held |= kPromptAccept;
++    }
++  }
++  SDL_free(ids);
++  return held;
++}
++
+ std::string SDL3UIDriver::GetClipboardText() {
+   char* text = SDL_GetClipboardText();
+   std::string result = text ? text : "";
+diff --git a/src/ui/sdl3/sdl3_ui_driver.h b/src/ui/sdl3/sdl3_ui_driver.h
+index 07a6b36..a2d4254 100644
+--- a/src/ui/sdl3/sdl3_ui_driver.h
++++ b/src/ui/sdl3/sdl3_ui_driver.h
+@@ -64,6 +64,7 @@ class SDL3UIDriver final : public IUIDriver, public SettingOwner {
+       const FileDialogConfig& config) override;
+   std::vector<Monitor> GetDisplays() override;
+   std::vector<platform::HostLocale> GetPreferredLocales() override;
++  u32 GetPromptButtons() override;
+   std::string GetClipboardText() override;
+   void SetClipboardText(std::string_view text) override;
+ 
+diff --git a/src/ui/ui_state.h b/src/ui/ui_state.h
+index 66ebff3..13e552d 100644
+--- a/src/ui/ui_state.h
++++ b/src/ui/ui_state.h
+@@ -137,6 +137,8 @@ struct UISystem::State {
+   TitleInfo title_info;
+   IAchievementRegistry* achievements = nullptr;
+   u32 prompt_count = 0;
++  /** As prompt_count, with those that the UI thread has yet to add. Any thread. */
++  std::atomic<int> prompts_open{0};
+   std::mutex toast_mutex;
+   std::unique_ptr<ui::AchievementToastDialog> toast;
+   ScopeGuard toast_listener;
+diff --git a/src/ui/ui_system.cpp b/src/ui/ui_system.cpp
+index f5978c9..7e61b6c 100644
+--- a/src/ui/ui_system.cpp
++++ b/src/ui/ui_system.cpp
+@@ -613,9 +613,11 @@ void UISystem::ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::Pro
+     }
+     return;
+   }
++  ++s.prompts_open;
+   PostTask([this, config = std::move(config), done = std::move(done)]() mutable {
+     State& st = *state_;
+     if (!st.imgui) {
++      --st.prompts_open;
+       done({});
+       return;
+     }
+@@ -627,11 +629,18 @@ void UISystem::ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::Pro
+           done(std::move(r));
+           State& inner = *state_;
+           --inner.prompt_count;
++          --inner.prompts_open;
+           inner.SyncOverlayBlock();
+-        })));
++        }),
++        [this] { return state_->driver ? state_->driver->GetPromptButtons() : 0u; },
++        st.style.prompt_font));
+   });
+ }
+ 
++bool UISystem::IsPromptShown() const {
++  return state_->prompts_open.load(std::memory_order_relaxed) > 0;
++}
++
+ void UISystem::CancelPrompts() {
+   State& s = *state_;
+   if (!s.IsUIThread() && s.started.load() && !s.stopping.load()) {
+diff --git a/src/ui/ui_system.h b/src/ui/ui_system.h
+index 55313d3..588e737 100644
+--- a/src/ui/ui_system.h
++++ b/src/ui/ui_system.h
+@@ -86,6 +86,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
+   void CancelPrompts() override;
+   std::vector<ui::Monitor> GetDisplays() override;
+   std::vector<platform::HostLocale> GetPreferredLocales() override;
++  bool IsPromptShown() const override;
+ 
+   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info,
+                                          IAchievementRegistry& achievements) override;
 diff --git a/src/xam/xam_info.cpp b/src/xam/xam_info.cpp
 index 50eaab1..8f79eef 100644
 --- a/src/xam/xam_info.cpp
@@ -4837,9 +7293,17 @@ index 50eaab1..8f79eef 100644
  REX_XAM_BODY(__imp__XamGetSystemVersion, rex::xam::XamGetSystemVersion_entry)
  REX_XAM_BODY(__imp__XCustomRegisterDynamicActions, rex::xam::XCustomRegisterDynamicActions_entry)
  REX_XAM_BODY(__imp__XGetAVPack, rex::xam::XGetAVPack_entry)
-diff --git a/thirdparty/sdl3 b/thirdparty/sdl3
---- a/thirdparty/sdl3
-+++ b/thirdparty/sdl3
-@@ -1 +1 @@
--Subproject commit 147a8ee32dbf9ac02f3794964490687b6bbda1bc
-+Subproject commit 147a8ee32dbf9ac02f3794964490687b6bbda1bc-dirty
+diff --git a/src/xam/xam_ui.cpp b/src/xam/xam_ui.cpp
+index ccb10f2..99a908a 100644
+--- a/src/xam/xam_ui.cpp
++++ b/src/xam/xam_ui.cpp
+@@ -231,7 +231,8 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
+     result = XAMDispatchHeadless(run, overlapped.GetGuestAddress());
+   } else {
+     ui::PromptConfig config{
+-        .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons};
++        .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons,
++        .default_button = active_button};
+     auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
+       *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
+       return kernel::X_ERROR_SUCCESS;

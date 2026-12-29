@@ -15,6 +15,7 @@
 #include "generated/mgspw/mgspw_init.h"
 #include "blackbox.h"
 #include "perf.h"
+#include "prompts.h"
 
 #if REX_PLATFORM_ANDROID
 #include <dlfcn.h>
@@ -149,6 +150,9 @@ static int MgsPwMain(MgsPwApp& app, const rex::CLIArgList& args) {
     REXLOG_INFO("{}", g_driver_note);
   }
 #endif
+  if (started) {
+    prompts::SetUp(app.GetUI());
+  }
   if (started && app.FindDisc() && app.LaunchTitle()) {
     app.StartPerf();
     app.Run();
