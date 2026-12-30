@@ -32,7 +32,7 @@ public class LauncherActivity extends Activity {
   private LauncherView view;
   /** Whether the question about the full disc image is on the screen. */
   private boolean asking;
-  private LauncherView.Row disc, trim, touch, driver, fast, fps, record;
+  private LauncherView.Row disc, trim, touch, driver, fast, fps, record, rate, picture;
 
   @Override
   protected void onCreate(Bundle state) {
@@ -48,6 +48,12 @@ public class LauncherActivity extends Activity {
       TouchChoice.next(this);
       refresh();
     });
+    if (Game.of(this).halfRate) {
+      rate = view.addRow("Frame rate", () -> toggle(Options.HALF_RATE, Options.halfRate(this)));
+    }
+    if (!Game.of(this).pictures.isEmpty()) {
+      picture = view.addRow("Resolution", this::choosePicture);
+    }
     driver = view.addRow("Graphics driver", this::chooseDriver);
     fps = view.addRow("Frame rate counter", () -> toggle(Options.FPS, Options.fps(this)));
     fast = view.addRow("Fast graphics", () -> toggle(Options.FAST, Options.fastGraphics(this)));
@@ -57,7 +63,7 @@ public class LauncherActivity extends Activity {
           .commit();
       refresh();
     });
-    view.addHeading("Other HD Collection games");
+    view.addHeading("Other Metal Gear games");
     for (String[] project : Game.PROJECTS) {
       if (!project[0].equals(Game.of(this).id)) {
         view.addRow(project[1], () -> open(project[2])).set("Get it on GitHub");
@@ -304,9 +310,30 @@ public class LauncherActivity extends Activity {
     driver.set(chosen == null ? "This device's own" : label(chosen));
     fast.set(Options.fastGraphics(this) ? "On" : "Off, for troubleshooting");
     fps.set(Options.fps(this) ? "On" : "Off");
+    if (rate != null) {
+      rate.set(Options.halfRate(this) ? "30 FPS, saves power" : "60 FPS");
+    }
+    if (picture != null) {
+      picture.set(Options.picture(this).name);
+    }
     record.set(Options.RECORD_NAMES[Options.record(this)]);
     refreshPlay(uri.isEmpty());
     finishTrim();
+  }
+
+  private void choosePicture() {
+    List<Game.Picture> pictures = Game.of(this).pictures;
+    CharSequence[] names = new CharSequence[pictures.size()];
+    for (int i = 0; i < names.length; ++i) {
+      names[i] = pictures.get(i).name;
+    }
+    new AlertDialog.Builder(this).setTitle("Resolution")
+        .setSingleChoiceItems(names, Options.pictureIndex(this), (dialog, which) -> {
+          Options.of(this).edit().putString(Options.PICTURE, pictures.get(which).name).commit();
+          dialog.dismiss();
+          refresh();
+        })
+        .setNegativeButton("Cancel", null).show();
   }
 
   private void refreshPlay(boolean noDisc) {

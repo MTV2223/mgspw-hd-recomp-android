@@ -2,6 +2,7 @@ package com.mgshd.recomp;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -73,6 +74,28 @@ public class GameActivity extends ReXActivity {
     }
     super.onCreate(state);
     fillScreen();
+    setPictureHeight();
+  }
+
+  /** Lets the display enlarge a smaller picture, which costs the game's GPU time nothing. */
+  private void setPictureHeight() {
+    Game.Picture picture = Options.picture(this);
+    if (picture == null || picture.height == 0 || mSurface == null) {
+      return;
+    }
+    Rect screen = getWindowManager().getCurrentWindowMetrics().getBounds();
+    int width = Math.max(screen.width(), screen.height());
+    int height = Math.min(screen.width(), screen.height());
+    if (height > picture.height) {
+      // The view would shrink to the size of the picture if it was free to.
+      ViewGroup.LayoutParams layout = mSurface.getLayoutParams();
+      layout.width = ViewGroup.LayoutParams.MATCH_PARENT;
+      layout.height = ViewGroup.LayoutParams.MATCH_PARENT;
+      mSurface.setLayoutParams(layout);
+      // An even width, as some displays need it.
+      mSurface.getHolder().setFixedSize(
+          Math.round(width * (float) picture.height / height / 2) * 2, picture.height);
+    }
   }
 
   private final Runnable hideBars = () -> {
@@ -154,6 +177,7 @@ public class GameActivity extends ReXActivity {
   private static native void nativeShowFps(boolean show);
   private static native boolean nativeIsPromptShown();
   private static native void nativeFrameLimit(int fps);
+  private static native void nativeHalfRate(boolean on);
   private static native void nativeStealthPad(boolean on);
   private static native void nativeTouch(int buttons, int leftTrigger, int rightTrigger, int leftStick,
       int rightStick);
@@ -231,6 +255,9 @@ public class GameActivity extends ReXActivity {
     }
     try {
       nativeSetPaused(menu != null || inBackground || covered);
+      if (Game.of(this).halfRate) {
+        nativeHalfRate(Options.halfRate(this));
+      }
       if (Game.of(this).stealthPad) {
         nativeStealthPad(inGame().getBoolean("stealth_pad", false));
       }
@@ -268,6 +295,16 @@ public class GameActivity extends ReXActivity {
       ((View) speed.getParent()).setOnClickListener(row -> {
         gyro.nextSensitivity();
         speed.setText(gyro.sensitivity() + "%");
+      });
+    }
+    if (Game.of(this).halfRate) {
+      TextView rate = menu.addRow("Frame rate", null);
+      rate.setText(Options.halfRate(this) ? "30 FPS" : "60 FPS");
+      ((View) rate.getParent()).setOnClickListener(row -> {
+        boolean on = !Options.halfRate(this);
+        Options.of(this).edit().putBoolean(Options.HALF_RATE, on).commit();
+        nativeHalfRate(on);
+        rate.setText(on ? "30 FPS" : "60 FPS");
       });
     }
     if (Game.of(this).stealthPad) {
@@ -410,6 +447,14 @@ public class GameActivity extends ReXActivity {
     args.add("--gpu.vulkan.trim_render_area=" + Options.fastGraphics(this));
     args.add("--gpu.vulkan.specialize_plain_state=" + Options.fastGraphics(this));
     args.add("--gpu.vulkan.cpu_visibility=" + Options.fastGraphics(this));
+    if (Options.halfRate(this)) {
+      args.add("--gpu.vulkan.draw_every_frames=2");
+    }
+    Game.Picture picture = Options.picture(this);
+    if (picture != null) {
+      args.add("--gpu.xenos.draw_size=" + picture.size);
+      args.add("--gpu.xenos.present_sharp=" + picture.sharp);
+    }
     if (Options.record(this) > 1) {
       File logs = new File(getExternalFilesDir(null), Game.of(this).id + "/logs");
       args.add("--perf.counters_csv=" + logs + "/frames-" + System.currentTimeMillis() / 1000 + ".csv");

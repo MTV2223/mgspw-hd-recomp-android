@@ -38,7 +38,7 @@ final class Logs {
         ZipOutputStream zip = new ZipOutputStream(out)) {
       StringBuilder about = new StringBuilder();
       about.append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(", Android ")
-          .append(Build.VERSION.RELEASE).append(", ").append(Build.SOC_MODEL).append('\n');
+          .append(Build.VERSION.RELEASE).append(", ").append(Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE).append('\n');
       Drivers.Driver driver = Drivers.selected(context);
       about.append("driver: ").append(driver == null ? "device" : driver.name).append('\n');
       about.append("recording: ").append(Options.RECORD_NAMES[Options.record(context)]).append('\n');
@@ -90,7 +90,7 @@ final class Logs {
           .append(' ').append(exit).append('\n');
       try (InputStream trace = exit.getTraceInputStream()) {
         if (trace != null) {
-          add(zip, "android-crash-" + index + ".pb", trace.readAllBytes());
+          add(zip, "android-crash-" + index + ".pb", Game.read(trace));
         }
       } catch (IOException e) {
         about.append("  no trace: ").append(e.getMessage()).append('\n');

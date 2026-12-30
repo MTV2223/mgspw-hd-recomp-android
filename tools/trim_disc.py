@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Make a smaller copy of an MGS HD Collection disc (Xbox 360) with only one of the games.
+"""Make a smaller copy of an MGS HD Collection or Ground Zeroes disc (Xbox 360) with only one game.
 
     python trim_disc.py mgs2 "D:/path/to/disc1.iso" "D:/path/to/MGS2 only.iso"
     python trim_disc.py mgs3 "D:/path/to/disc1.iso" "D:/path/to/MGS3 only.iso"
     python trim_disc.py mgspw "D:/path/to/disc2.iso" "D:/path/to/Peace Walker only.iso"
+    python trim_disc.py mgsgz "D:/path/to/GZ.iso" "D:/path/to/Ground Zeroes only.iso"
 
 The original is only ever read. Keep it: the copy is for the recompiled games, not for a console.
 """
@@ -157,7 +158,7 @@ def write(iso, tree, path):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] not in ("mgs2", "mgs3", "mgspw"):
+    if len(sys.argv) != 4 or sys.argv[1] not in ("mgs2", "mgs3", "mgspw", "mgsgz"):
         sys.exit(__doc__)
     game, source, target = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     if target.exists():
@@ -170,6 +171,10 @@ def main():
             keep = names - {"$systemupdate"}
             if not {"default.xex", "ms0", "shader"} <= names:
                 sys.exit("This is not disc 2 of the collection.")
+        elif game == "mgsgz":
+            keep = names - {"$systemupdate"}
+            if not {"default.xex", "texture.qar", "as"} <= names:
+                sys.exit("This is not Ground Zeroes.")
         else:
             keep = {"default.xex", game, game + ".xex"}
             if not keep <= names:

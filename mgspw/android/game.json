@@ -3,7 +3,21 @@
   "gyro": true, "stealth_pad": true,
   "disc": "Supported: MGS HD Collection disc 2, title 4B4E083C, version 0.0.0.9.",
   "trim": {"needed": ["default.xex", "ms0", "shader"], "leave_out": ["$systemupdate"]},
+  "half_rate": true, "default_picture": 0,
+  "pictures": [
+    {"name": "1080p"},
+    {"name": "900p", "size": 40, "sharp": true},
+    {"name": "720p, sharpened to 1080p", "size": 32, "sharp": true},
+    {"name": "720p", "size": 32, "height": 720},
+    {"name": "540p, sharpened to 720p", "size": 24, "height": 720, "sharp": true}
+  ],
   "news": [
+    {"version": "0.9", "changes": [
+      "Works on Android 11 and 12 too",
+      "Frame rate: 60 or 30 FPS at the same game speed, here and in the Back menu. 30 is for slower devices and longer battery life",
+      "Resolution: 1080p, 900p, 720p or 540p, with a filter that sharpens the smaller ones",
+      "Far less work for the graphics chip in every mode, so higher resolutions run faster and the battery lasts longer"
+    ]},
     {"version": "0.6", "changes": [
       "Questions such as whether to overwrite a save have a wide window with large buttons, in the app's yellow",
       "They can be answered with the gamepad too: D-pad or left stick, then A",

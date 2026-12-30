@@ -37,9 +37,16 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+std::atomic<int> g_draw_every{1};
+
+/** Of the frames that are drawn. */
 rex::gpu::FrameStats Frames() {
   auto* graphics = REX_INTERFACE(::rex::gpu::IGraphicsSystem);
-  return graphics ? graphics->GetFrameStats() : rex::gpu::FrameStats{};
+  auto stats = graphics ? graphics->GetFrameStats() : rex::gpu::FrameStats{};
+  const int every = g_draw_every.load(std::memory_order_relaxed);
+  stats.fps /= every;
+  stats.frame_time_ms *= every;
+  return stats;
 }
 
 std::atomic<bool> g_show_fps{true};
@@ -217,7 +224,7 @@ class DriverModeTuner {
     }
     ++since_test_;
     if (!testing_) {
-      loaded_ = gpu_busy >= 95 && fps < 57.0 && fps > 5.0 ? loaded_ + 1 : 0;
+      loaded_ = gpu_busy >= 95 && fps < 57.0 / g_draw_every && fps > 5.0 ? loaded_ + 1 : 0;
       if (loaded_ >= 3 && since_test_ > wait_) {
         testing_ = true;
         best_ = mode_;
@@ -506,6 +513,10 @@ void Record(std::filesystem::path folder, bool sample, std::string note) {
 }
 
 }  // namespace
+
+void SetDrawEvery(int frames) {
+  g_draw_every = frames;
+}
 
 void ShowFps(bool show) {
   g_show_fps = show;

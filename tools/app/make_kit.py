@@ -5,7 +5,7 @@
 """
 import json, os, re, shutil, subprocess, sys
 from pathlib import Path
-P = Path(sys.argv[1]).resolve(); G = P.name; B = P / 'out/build/android-arm64'
+P = Path(sys.argv[1]).resolve(); G = json.loads((P / 'android/game.json').read_text())['id']; B = P / 'out/build/android-arm64'
 SDK = Path('/home/claude/refs/rexglue-sdk/out/install/android-arm64')
 NDK = Path('/home/claude/android/sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64')
 SYS = NDK / 'sysroot'; RES = Path(sys.argv[3]) if len(sys.argv) > 3 else next((NDK / 'lib/clang').iterdir())

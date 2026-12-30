@@ -5,6 +5,8 @@
 #
 # The game's own sources are src/main.cpp and src/<id>_hooks.cpp, its bundled DLLs are found by codegen.
 set(RECOMP_COMMON "${CMAKE_CURRENT_LIST_DIR}")
+# Android 11. tools/check_api.py finds what the Java code uses of newer versions.
+set(REXGLUE_ANDROID_MIN_API 30)
 
 function(recomp_game id)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "LABEL;VERSION;VERSION_CODE" "")

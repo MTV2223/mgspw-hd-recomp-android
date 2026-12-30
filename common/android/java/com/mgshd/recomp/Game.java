@@ -7,6 +7,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -24,11 +26,30 @@ final class Game {
     }
   }
 
+  /** A resolution that the player can choose. */
+  static final class Picture {
+    final String name;
+    /** The size that the game draws at in 48ths of its own, 0 for its own. */
+    final int size;
+    /** The height of the picture that Android gets and enlarges to the screen, 0 for the screen's. */
+    final int height;
+    /** Whether the game enlarges it with a filter that keeps edges sharp. */
+    final boolean sharp;
+
+    Picture(JSONObject json) throws Exception {
+      name = json.getString("name");
+      size = json.optInt("size");
+      height = json.optInt("height");
+      sharp = json.optBoolean("sharp");
+    }
+  }
+
   /** The apps of this collection: id, name and page. */
   static final String[][] PROJECTS = {
       {"mgs2", "MGS2: Sons of Liberty", "https://github.com/MTV2223/mgs2-hd-recomp-android"},
       {"mgs3", "MGS3: Snake Eater", "https://github.com/MTV2223/mgs3-hd-recomp-android"},
       {"mgspw", "Peace Walker", "https://github.com/MTV2223/mgspw-hd-recomp-android"},
+      {"mgsgz", "Ground Zeroes", "https://github.com/MTV2223/mgsgz-recomp-android"},
   };
 
   private static Game loaded;
@@ -41,6 +62,11 @@ final class Game {
   final boolean stealthPad;
   /** Offers an even rate of 30 frames per second, for games that can run a little faster. */
   final boolean frameLimit;
+  /** Whether the renderer can leave out every second frame, for games that count frames. */
+  final boolean halfRate;
+  /** The resolutions to choose from, the default at defaultPicture. Empty if there is no choice. */
+  final List<Picture> pictures = new ArrayList<>();
+  final int defaultPicture;
   private final boolean terrain;
   /** Which disc of the collection it is on. */
   final int disc;
@@ -60,6 +86,12 @@ final class Game {
     gyro = json.optBoolean("gyro");
     stealthPad = json.optBoolean("stealth_pad");
     frameLimit = json.optBoolean("frame_limit");
+    halfRate = json.optBoolean("half_rate");
+    JSONArray sizes = json.optJSONArray("pictures");
+    for (int i = 0; sizes != null && i < sizes.length(); ++i) {
+      pictures.add(new Picture(sizes.getJSONObject(i)));
+    }
+    defaultPicture = json.optInt("default_picture");
     terrain = json.optString("background").equals("terrain");
     disc = json.optInt("disc_number", 1);
     JSONObject keep = json.getJSONObject("trim");
@@ -109,9 +141,9 @@ final class Game {
   static synchronized Game of(Context context) {
     if (loaded == null) {
       try (InputStream in = context.getAssets().open("game.json")) {
-        loaded = new Game(new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8)));
+        loaded = new Game(new JSONObject(new String(read(in), StandardCharsets.UTF_8)));
         try (InputStream key = context.getAssets().open("parts.txt")) {
-          loaded.parts = new String(key.readAllBytes(), StandardCharsets.UTF_8).trim();
+          loaded.parts = new String(read(key), StandardCharsets.UTF_8).trim();
         } catch (java.io.FileNotFoundException ignored) {
           // The game's code is in the app.
         }
@@ -120,5 +152,15 @@ final class Game {
       }
     }
     return loaded;
+  }
+
+  /** InputStream.readAllBytes, which Android has only since version 13. */
+  static byte[] read(InputStream in) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buffer = new byte[1 << 14];
+    for (int n; (n = in.read(buffer)) > 0; ) {
+      out.write(buffer, 0, n);
+    }
+    return out.toByteArray();
   }
 }

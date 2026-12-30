@@ -11,6 +11,9 @@ namespace perf {
 /** Adds the frame rate display, named "fps". Call with the window open. */
 void AddFpsOverlay(rex::ui::IUISystem& ui);
 
+/** For a renderer that draws only every n-th frame of the game. From any thread. */
+void SetDrawEvery(int frames);
+
 /** Shows or hides it. From any thread. */
 void ShowFps(bool show);
 

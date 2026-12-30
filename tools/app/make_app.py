@@ -6,7 +6,7 @@
 import json, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
 game, kit, zig, out = map(Path, sys.argv[1:5])
-P = Path(__file__).resolve().parents[2]; M = game.resolve(); G = M.name
+P = Path(__file__).resolve().parents[2]; M = game.resolve(); G = json.loads((M / 'android/game.json').read_text())['id']
 SDK = Path('/home/claude/android/sdk'); BT = SDK / 'build-tools/35.0.0'
 NDK = SDK / 'ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin'
 REX = Path('/home/claude/refs/rexglue-sdk/out/android-arm64/Release/rexglue')
@@ -20,7 +20,7 @@ for a, b in (('@apk_package@', f'io.github.mtv2223.{G}recomp'), ('@RECOMP_VERSIO
 (W / 'AndroidManifest.xml').write_text(m)
 run(BT / 'aapt2', 'compile', '--dir', A / 'res', '-o', W / 'res.zip')
 shutil.copytree(A / 'assets', W / 'assets'); shutil.copy(kit, W / 'assets/kit.zip'); shutil.copy(kit.resolve().parent / f'{G}-parts.txt', W / 'assets/parts.txt')
-run(BT / 'aapt2', 'link', '-I', SDK / 'platforms/android-33/android.jar', '--manifest', W / 'AndroidManifest.xml', '-A', W / 'assets', '-0', 'zip', '--min-sdk-version', 33, '--target-sdk-version', 33, '-o', W / 'u.apk', W / 'res.zip')
+run(BT / 'aapt2', 'link', '-I', SDK / 'platforms/android-33/android.jar', '--manifest', W / 'AndroidManifest.xml', '-A', W / 'assets', '-0', 'zip', '--min-sdk-version', 30, '--target-sdk-version', 33, '-o', W / 'u.apk', W / 'res.zip')
 with zipfile.ZipFile(R / f'{G}_android.apk') as z:
     (W / 'x/classes.dex').write_bytes(z.read('classes.dex'))
     for n in z.namelist():
