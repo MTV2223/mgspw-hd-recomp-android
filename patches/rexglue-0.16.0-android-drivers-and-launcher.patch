@@ -1,3 +1,16 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 09b0168..9015d00 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -52,7 +52,7 @@ option(REXGLUE_ENABLE_TRACY "Enable Tracy profiler integration" ON)
+ option(REXGLUE_ENABLE_PERF_COUNTERS "Enable lightweight perf counter registry and overlay" ON)
+ option(REXGLUE_VERIFY_HEADERS "Create the CMake targets that compile each public header alone" OFF)
+ 
+-if (WIN32)
++if (WIN32 AND NOT MINGW)
+   set(REXGLUE_GPU_D3D12 ON)
+ else ()
+   set(REXGLUE_GPU_D3D12 OFF)
 diff --git a/cmake/rexglue_android.cmake b/cmake/rexglue_android.cmake
 index f2e39ab..92b81f7 100644
 --- a/cmake/rexglue_android.cmake
@@ -82,6 +95,40 @@ index f2e39ab..92b81f7 100644
      COMMENT "Packaging ${apk_name}.apk"
      COMMAND_EXPAND_LISTS VERBATIM
    )
+diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
+index b76c567..7acc8e3 100644
+--- a/cmake/rexglue_install.cmake
++++ b/cmake/rexglue_install.cmake
+@@ -82,12 +82,14 @@ if (WIN32)
+   foreach (_install_target IN LISTS REXGLUE_INSTALL_TARGETS)
+     get_target_property(_install_type ${_install_target} TYPE)
+     if (_install_type STREQUAL "SHARED_LIBRARY" OR _install_type STREQUAL "MODULE_LIBRARY")
++      if (NOT MINGW)
+       install(
+         FILES $<TARGET_PDB_FILE:${_install_target}>
+         DESTINATION ${CMAKE_INSTALL_BINDIR}
+         CONFIGURATIONS Debug RelWithDebInfo
+         OPTIONAL
+       )
++endif ()
+     endif ()
+   endforeach ()
+ endif ()
+@@ -110,12 +112,14 @@ foreach (_module IN LISTS REXGLUE_RUNTIME_FILE_TARGETS)
+ 
+   if (WIN32)
+     install(FILES $<TARGET_FILE:${_module}> DESTINATION ${CMAKE_INSTALL_BINDIR})
++    if (NOT MINGW)
+     install(
+       FILES $<TARGET_PDB_FILE:${_module}>
+       DESTINATION ${CMAKE_INSTALL_BINDIR}
+       CONFIGURATIONS Debug RelWithDebInfo
+       OPTIONAL
+     )
++endif ()
+   else ()
+     install(TARGETS ${_module} LIBRARY DESTINATION ${_module_dir} NAMELINK_SKIP)
+   endif ()
 diff --git a/cmake/rexglue_target.cmake b/cmake/rexglue_target.cmake
 index 2b35b9f..e98c361 100644
 --- a/cmake/rexglue_target.cmake
@@ -340,10 +387,49 @@ index b1cceec..7966b76 100644
    for (size_t i = 0; i < kReporterSignals.size(); ++i) {
      struct sigaction current{};
      if (sigaction(kReporterSignals[i], nullptr, &current) != 0) {
+diff --git a/src/base/crash_win.cpp b/src/base/crash_win.cpp
+index 232b87b..d9a127a 100644
+--- a/src/base/crash_win.cpp
++++ b/src/base/crash_win.cpp
+@@ -13,6 +13,10 @@
+ #include "base/crash_report.h"
+ #include "platform_win.h"
+ 
++#if defined(__MINGW32__)
++using _crt_signal_t = void(__cdecl*)(int);
++#endif
++
+ namespace rex::platform {
+ 
+ namespace {
+diff --git a/src/base/library_name.cpp b/src/base/library_name.cpp
+index e02a0b5..5f2b6f0 100644
+--- a/src/base/library_name.cpp
++++ b/src/base/library_name.cpp
+@@ -26,7 +26,9 @@ std::string_view BuildPostfix() {
+ }  // namespace
+ 
+ std::filesystem::path LibraryFileName(std::string_view name) {
+-#if REX_PLATFORM_WIN32
++#if defined(__MINGW32__)
++  return std::format("lib{}.dll", name);
++#elif REX_PLATFORM_WIN32
+   return std::format("{}.dll", name);
+ #elif REX_PLATFORM_MAC
+   return std::format("lib{}.dylib", name);
 diff --git a/src/gpu/graphics_system.cpp b/src/gpu/graphics_system.cpp
-index 803ad7d..a99ebdf 100644
+index 803ad7d..4a56bf2 100644
 --- a/src/gpu/graphics_system.cpp
 +++ b/src/gpu/graphics_system.cpp
+@@ -33,7 +33,7 @@ bool GraphicsSystem::HasDriver() const {
+ std::string GraphicsSystem::GetDriverName() const {
+   std::string name = settings_.driver.Get();
+   if (name == "any") {
+-#if REX_PLATFORM_WIN32
++#if REX_PLATFORM_WIN32 && !defined(__MINGW32__)
+     return "d3d12";
+ #else
+     return "vulkan";
 @@ -54,6 +54,8 @@ rex::gpu::FrameStats GraphicsSystem::GetFrameStats() const {
    std::lock_guard lock(state_->stats_mutex);
    rex::gpu::FrameStats stats;
@@ -364,7 +450,7 @@ index 803ad7d..a99ebdf 100644
 +
  }  // namespace rex::gpu
 diff --git a/src/gpu/xenos/CMakeLists.txt b/src/gpu/xenos/CMakeLists.txt
-index b888b85..9652f5a 100644
+index b888b85..6d4c70a 100644
 --- a/src/gpu/xenos/CMakeLists.txt
 +++ b/src/gpu/xenos/CMakeLists.txt
 @@ -5,10 +5,12 @@ set(REXGPU_XENOS_BASE_SOURCES
@@ -380,15 +466,16 @@ index b888b85..9652f5a 100644
      shared_memory.cpp
      pipeline/texture/cache.cpp
      host/imgui_overlay.cpp
-@@ -35,6 +37,7 @@ set(REXGPU_XENOS_VULKAN_SOURCES
+@@ -35,6 +37,8 @@ set(REXGPU_XENOS_VULKAN_SOURCES
      vulkan/builtin_geometry_shader.cpp
      vulkan/deferred_command_buffer.cpp
      vulkan/command_processor.cpp
 +    vulkan/pass_timer.cpp
++    vulkan/frame_tap.cpp
      vulkan/pipeline_cache.cpp
      vulkan/primitive_processor.cpp
      vulkan/render_target_cache.cpp
-@@ -120,6 +123,7 @@ endif ()
+@@ -120,6 +124,7 @@ endif ()
  set(REXGPU_XENOS_SHADERS
      host/shaders/guest_output_bilinear.ps=kGuestOutputBilinearPS
      host/shaders/guest_output_bilinear_dither.ps=kGuestOutputBilinearDitherPS
@@ -396,7 +483,7 @@ index b888b85..9652f5a 100644
      host/shaders/guest_output_triangle_strip_rect.vs=kGuestOutputTriangleStripRectVS
      host/shaders/immediate.ps=kImmediatePS
      host/shaders/immediate.vs=kImmediateVS
-@@ -130,6 +134,7 @@ set(REXGPU_XENOS_SHADERS
+@@ -130,6 +135,7 @@ set(REXGPU_XENOS_SHADERS
      shaders/fullscreen_cw.vs=kFullscreenCWVS
      shaders/fxaa.cs=kFXAACS
      shaders/fxaa_extreme.cs=kFXAAExtremeCS
@@ -4196,7 +4283,7 @@ index 0364661..fd11db5 100644
    IPhysicalMemory& physical_memory_;
    IPhysicalWriteWatch& write_watch_;
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
-index 4b9aaf2..ae01b5c 100644
+index 4b9aaf2..31cfb3a 100644
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
 @@ -9,6 +9,9 @@
@@ -4304,16 +4391,17 @@ index 4b9aaf2..ae01b5c 100644
  #ifdef REXGLUE_ENABLE_PERF_COUNTERS
    InitializeGPUTiming();
  #endif
-@@ -1446,6 +1479,8 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -1446,6 +1479,9 @@ bool VulkanCommandProcessor::SetupContext() {
  
  void VulkanCommandProcessor::ShutdownContext() {
    AwaitAllQueueOperationsCompletion();
 +  ShutdownLateReadbacks();
 +  pass_timer_.Shutdown();
++  frame_tap_.Shutdown(GetVulkanDevice());
    InvalidateAllVertexBufferResidency();
    ShutdownOcclusionQueryResources();
  #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-@@ -1610,12 +1645,15 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1610,12 +1646,15 @@ void VulkanCommandProcessor::ShutdownContext() {
                                               descriptor_set_layout_empty_);
  
    uniform_buffer_pool_.reset();
@@ -4329,7 +4417,7 @@ index 4b9aaf2..ae01b5c 100644
    for (const auto& command_buffer_pair : command_buffers_submitted_) {
      dfn.vkDestroyCommandPool(device, command_buffer_pair.second.pool, nullptr);
    }
-@@ -1649,6 +1687,11 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1649,6 +1688,11 @@ void VulkanCommandProcessor::ShutdownContext() {
    std::memset(closed_frame_submissions_, 0, sizeof(closed_frame_submissions_));
    frame_completed_ = 0;
    frame_current_ = 1;
@@ -4341,7 +4429,7 @@ index 4b9aaf2..ae01b5c 100644
    frame_open_ = false;
  
    for (const auto& semaphore : submissions_in_flight_semaphores_) {
-@@ -1679,6 +1722,7 @@ void VulkanCommandProcessor::ShutdownContext() {
+@@ -1679,6 +1723,7 @@ void VulkanCommandProcessor::ShutdownContext() {
    device_lost_ = false;
  
    CommandProcessor::ShutdownContext();
@@ -4349,7 +4437,7 @@ index 4b9aaf2..ae01b5c 100644
  }
  
  void VulkanCommandProcessor::WriteRegister(u32 index, u32 value) {
-@@ -1850,6 +1894,10 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1850,6 +1895,10 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
  
@@ -4360,7 +4448,7 @@ index 4b9aaf2..ae01b5c 100644
    if (!graphics_system_)
      return;
    gpu::Presenter* presenter = graphics_system_->GetHostPresenter();
-@@ -1858,6 +1906,24 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1858,6 +1907,24 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
      return;
    }
  
@@ -4385,7 +4473,7 @@ index 4b9aaf2..ae01b5c 100644
    // Opens a submission when the swap is the only command in the frame.
    if (!BeginSubmission(true)) {
      REXGPU_ERROR("XELOG_GPU PRESENT: BeginSubmission FAILED");
-@@ -1865,9 +1931,39 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1865,9 +1932,39 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
    }
    REX_PROFILE_GPU_RUN_END(deferred_command_buffer_.GetProfileZones());
  
@@ -4425,7 +4513,7 @@ index 4b9aaf2..ae01b5c 100644
    if (skip_present_due_async_placeholder) {
      static bool skipped_incomplete_frame_logged = false;
      if (!skipped_incomplete_frame_logged) {
-@@ -1982,6 +2078,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1982,6 +2079,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
    u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
    TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
  
@@ -4433,7 +4521,46 @@ index 4b9aaf2..ae01b5c 100644
    presenter->RefreshGuestOutput(
        guest_output_width, guest_output_height, display_width, display_height,
        [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
-@@ -2773,9 +2870,11 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+@@ -2464,6 +2562,38 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+                                  gpu::vulkan::VulkanPresenter::kGuestOutputInternalLayout);
+         }
+ 
++        if (frame_tap_.IsDue()) {
++          if (const VkBuffer copy =
++                  frame_tap_.Begin(vulkan_device, guest_output_width, guest_output_height,
++                                   GetCurrentSubmission());
++              copy != VK_NULL_HANDLE) {
++            using Output = gpu::vulkan::VulkanPresenter;
++            SubmitBarriers(true);
++            PushImageMemoryBarrier(vulkan_context.GetImage(), guest_output_subresource_range,
++                                   Output::kGuestOutputInternalStageMask,
++                                   VK_PIPELINE_STAGE_TRANSFER_BIT,
++                                   Output::kGuestOutputInternalAccessMask,
++                                   VK_ACCESS_TRANSFER_READ_BIT, Output::kGuestOutputInternalLayout,
++                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++            SubmitBarriers(true);
++            VkBufferImageCopy region{};
++            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++            region.imageExtent = {guest_output_width, guest_output_height, 1};
++            deferred_command_buffer_.CmdVkCopyImageToBuffer(vulkan_context.GetImage(), copy,
++                                                            region);
++            PushBufferMemoryBarrier(copy, 0, VK_WHOLE_SIZE, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                                    VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++                                    VK_ACCESS_HOST_READ_BIT);
++            PushImageMemoryBarrier(vulkan_context.GetImage(), guest_output_subresource_range,
++                                   VK_PIPELINE_STAGE_TRANSFER_BIT,
++                                   Output::kGuestOutputInternalStageMask,
++                                   VK_ACCESS_TRANSFER_READ_BIT,
++                                   Output::kGuestOutputInternalAccessMask,
++                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                   Output::kGuestOutputInternalLayout);
++          }
++        }
++
+         // Everything submits before the image returns to the presenter, release barrier included.
+         EndSubmission(true);
+         return true;
+@@ -2773,9 +2903,11 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
      rendering_info.viewMask = 0;
      rendering_info.colorAttachmentCount = transfer_dest_is_depth ? 0 : 1;
      rendering_info.pColorAttachments = transfer_dest_is_depth ? nullptr : &color_attachment;
@@ -4445,7 +4572,7 @@ index 4b9aaf2..ae01b5c 100644
    } else {
      VkRenderPassBeginInfo render_pass_begin_info;
      render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-@@ -2847,7 +2946,8 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
+@@ -2847,7 +2979,8 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
  
  VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool is_vertex,
                                                                              size_t texture_count,
@@ -4455,7 +4582,7 @@ index 4b9aaf2..ae01b5c 100644
    size_t binding_count = texture_count + sampler_count;
    if (!binding_count) {
      return descriptor_set_layout_empty_;
-@@ -2857,6 +2957,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2857,6 +2990,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
    texture_descriptor_set_layout_key.texture_count = static_cast<u32>(texture_count);
    texture_descriptor_set_layout_key.sampler_count = static_cast<u32>(sampler_count);
    texture_descriptor_set_layout_key.is_vertex = static_cast<u32>(is_vertex);
@@ -4463,7 +4590,7 @@ index 4b9aaf2..ae01b5c 100644
    auto it_existing = descriptor_set_layouts_textures_.find(texture_descriptor_set_layout_key);
    if (it_existing != descriptor_set_layouts_textures_.end()) {
      return it_existing->second;
-@@ -2870,12 +2971,13 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2870,12 +3004,13 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
    descriptor_set_layout_bindings_.reserve(binding_count);
    VkShaderStageFlags stage_flags =
        is_vertex ? guest_shader_vertex_stages_ : VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -4478,7 +4605,7 @@ index 4b9aaf2..ae01b5c 100644
      descriptor_set_layout_binding.stageFlags = stage_flags;
    }
    for (size_t i = 0; i < sampler_count; ++i) {
-@@ -2883,7 +2985,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2883,7 +3018,7 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
          descriptor_set_layout_bindings_.emplace_back();
      descriptor_set_layout_binding.binding = static_cast<u32>(texture_count + i);
      descriptor_set_layout_binding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -4487,7 +4614,7 @@ index 4b9aaf2..ae01b5c 100644
      descriptor_set_layout_binding.stageFlags = stage_flags;
    }
    VkDescriptorSetLayoutCreateInfo descriptor_set_layout_create_info;
-@@ -2892,6 +2994,17 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2892,6 +3027,17 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
    descriptor_set_layout_create_info.flags = 0;
    descriptor_set_layout_create_info.bindingCount = static_cast<u32>(binding_count);
    descriptor_set_layout_create_info.pBindings = descriptor_set_layout_bindings_.data();
@@ -4505,7 +4632,7 @@ index 4b9aaf2..ae01b5c 100644
    VkDescriptorSetLayout texture_descriptor_set_layout;
    if (dfn.vkCreateDescriptorSetLayout(device, &descriptor_set_layout_create_info, nullptr,
                                        &texture_descriptor_set_layout) != VK_SUCCESS) {
-@@ -2904,10 +3017,11 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
+@@ -2904,10 +3050,11 @@ VkDescriptorSetLayout VulkanCommandProcessor::GetTextureDescriptorSetLayout(bool
  
  const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetPipelineLayout(
      size_t texture_count_pixel, size_t sampler_count_pixel, size_t texture_count_vertex,
@@ -4518,7 +4645,7 @@ index 4b9aaf2..ae01b5c 100644
    pipeline_layout_key.texture_count_vertex = static_cast<u16>(texture_count_vertex);
    pipeline_layout_key.sampler_count_vertex = static_cast<u16>(sampler_count_vertex);
    {
-@@ -2918,7 +3032,7 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
+@@ -2918,7 +3065,7 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
    }
  
    VkDescriptorSetLayout descriptor_set_layout_textures_vertex =
@@ -4527,7 +4654,7 @@ index 4b9aaf2..ae01b5c 100644
    if (descriptor_set_layout_textures_vertex == VK_NULL_HANDLE) {
      REXGPU_FAIL(nullptr,
                  "Failed to obtain a Vulkan descriptor set layout for {} sampled images "
-@@ -2926,7 +3040,8 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
+@@ -2926,7 +3073,8 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
                  texture_count_vertex, sampler_count_vertex);
    }
    VkDescriptorSetLayout descriptor_set_layout_textures_pixel =
@@ -4537,7 +4664,7 @@ index 4b9aaf2..ae01b5c 100644
    if (descriptor_set_layout_textures_pixel == VK_NULL_HANDLE) {
      REXGPU_FAIL(nullptr,
                  "Failed to obtain a Vulkan descriptor set layout for {} sampled images "
-@@ -3110,6 +3225,8 @@ void VulkanCommandProcessor::SetScissor(const VkRect2D& scissor) {
+@@ -3110,6 +3258,8 @@ void VulkanCommandProcessor::SetScissor(const VkRect2D& scissor) {
  
  void VulkanCommandProcessor::OnPrimaryBufferEnd() {
    if (GetVulkanSettings().submit_on_primary_buffer_end.Get() && submission_open_ &&
@@ -4546,7 +4673,7 @@ index 4b9aaf2..ae01b5c 100644
        CanEndSubmissionImmediately()) {
      EndSubmission(false);
    }
-@@ -3121,6 +3238,161 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+@@ -3121,6 +3271,161 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
    return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
  }
  
@@ -4708,7 +4835,7 @@ index 4b9aaf2..ae01b5c 100644
  bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                         IndexBuffer* index_buffer_info, bool major_mode_explicit) {
    const xenos::RegisterFile& regs = *register_file_;
-@@ -3144,6 +3416,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3144,6 +3449,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      return IssueCopy();
    }
  
@@ -4716,7 +4843,7 @@ index 4b9aaf2..ae01b5c 100644
    bool surface_pitch_is_zero = regs.Get<xenos::reg::RB_SURFACE_INFO>().surface_pitch == 0;
  
    const gpu::vulkan::VulkanDevice::Properties& device_properties =
-@@ -3208,6 +3481,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3208,6 +3514,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      }
      draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
    }
@@ -4733,7 +4860,7 @@ index 4b9aaf2..ae01b5c 100644
    xenos::reg::RB_DEPTHCONTROL normalized_depth_control =
        draw_state::GetNormalizedDepthControl(regs);
  
-@@ -3219,6 +3502,40 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3219,6 +3535,40 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                       regs.Get<xenos::reg::SQ_CONTEXT_MISC>(), ps_param_gen_pos))
                                : 0;
  
@@ -4774,7 +4901,7 @@ index 4b9aaf2..ae01b5c 100644
    PrimitiveProcessor::ProcessingResult primitive_processing_result;
    u32 interpolators_flat = 0;
    SPIRVShaderTranslator::Modification vertex_shader_modification;
-@@ -3238,14 +3555,33 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3238,14 +3588,33 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                 draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
  
    // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
@@ -4811,7 +4938,7 @@ index 4b9aaf2..ae01b5c 100644
        return draw_fail("primitive_processing");
      }
      if (!primitive_processing_result.host_draw_vertex_count) {
-@@ -3272,11 +3608,30 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3272,11 +3641,30 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
          *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
          ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);
@@ -4842,7 +4969,7 @@ index 4b9aaf2..ae01b5c 100644
  
      // Translate the shaders now to obtain the sampler bindings.
      vertex_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
-@@ -3313,7 +3668,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3313,7 +3701,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
              shader_samplers[k];
          if (!i) {
            VulkanTextureCache::SamplerParameters sampler_parameters =
@@ -4855,7 +4982,7 @@ index 4b9aaf2..ae01b5c 100644
            // Samplers used in this submission are never evicted, so the kept handle is live.
            if (CanReuseSampler(shader_sampler_pair.first, shader_sampler_pair.second,
                                current_samplers_submission_[j], sampler_parameters,
-@@ -3397,7 +3756,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3397,7 +3789,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                                  &pipeline_is_placeholder);
    if (pipeline_is_placeholder) {
      REX_PERF_INC("async_placeholder_draws_skipped");
@@ -4871,7 +4998,7 @@ index 4b9aaf2..ae01b5c 100644
      return true;
    }
    if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
-@@ -3438,9 +3804,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3438,9 +3837,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
  
    bool host_render_targets_used =
        render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
@@ -4881,7 +5008,7 @@ index 4b9aaf2..ae01b5c 100644
    const bool convert_z_to_float24 =
        host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
    const bool pixel_shader_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
-@@ -3448,7 +3811,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3448,7 +3844,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    draw_state::HostViewport viewport_info;
    // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
    if (host_viewport_cache_.Get(
@@ -4890,7 +5017,7 @@ index 4b9aaf2..ae01b5c 100644
            device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1],
            true, normalized_depth_control, convert_z_to_float24, host_render_targets_used,
            pixel_shader_writes_depth, viewport_info)) {
-@@ -3504,7 +3867,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3504,7 +3900,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    }
  
    // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
@@ -4900,7 +5027,7 @@ index 4b9aaf2..ae01b5c 100644
      return draw_fail("update_bindings");
    }
  
-@@ -3600,19 +3964,44 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3600,19 +3997,44 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
      shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
    }
  
@@ -4948,7 +5075,7 @@ index 4b9aaf2..ae01b5c 100644
      REX_PERF_INC("draw_calls");
      REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
      deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
-@@ -3646,11 +4035,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3646,11 +4068,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
          primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
              ? VK_INDEX_TYPE_UINT16
              : VK_INDEX_TYPE_UINT32);
@@ -4962,7 +5089,7 @@ index 4b9aaf2..ae01b5c 100644
    // A memexport readback may await the queue, ending the submission, so the draw's scratch
    // buffer must be released first.
    guest_dma_index_scratch_buffer = ScratchBufferAcquisition();
-@@ -3671,7 +4062,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3671,7 +4095,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
        memexport_total_size += memexport_range.size_bytes;
      }
      if (memexport_total_size) {
@@ -4974,7 +5101,7 @@ index 4b9aaf2..ae01b5c 100644
          IssueDrawMemexportReadbackFastPath(memexport_total_size);
        } else {
          IssueDrawMemexportReadbackFullPath(memexport_total_size);
-@@ -3763,6 +4157,219 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size)
+@@ -3763,6 +4190,219 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size)
    return true;
  }
  
@@ -5194,7 +5321,7 @@ index 4b9aaf2..ae01b5c 100644
  bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
    if (!total_size || memexport_ranges_.empty()) {
      return true;
-@@ -3904,13 +4511,48 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
+@@ -3904,13 +4544,48 @@ void VulkanCommandProcessor::OnFetchCacheInvalidate() {
    }
  }
  
@@ -5243,7 +5370,7 @@ index 4b9aaf2..ae01b5c 100644
    struct DebugMarkerScope {
      VulkanCommandProcessor& processor;
      ~DebugMarkerScope() { processor.PopDebugMarker(); }
-@@ -4604,6 +5246,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+@@ -4604,6 +5279,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
  #endif
      {
        REX_PROFILE_SCOPE("Wait for the GPU");
@@ -5251,17 +5378,18 @@ index 4b9aaf2..ae01b5c 100644
        while (fences_awaited < fences_to_await) {
          const u32 chunk_size =
              static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
-@@ -4683,6 +5326,9 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+@@ -4683,6 +5359,10 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
      command_buffers_submitted_.pop_front();
    }
  
 +  CompleteLateReadbacks();
 +  pass_timer_.Complete(submission_completed_);
++  frame_tap_.Complete(GetVulkanDevice(), submission_completed_);
 +
    shared_memory_->CompletedSubmissionUpdated();
  
    primitive_processor_->CompletedSubmissionUpdated();
-@@ -4769,9 +5415,12 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4769,9 +5449,12 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
  
    if (!submission_open_) {
      submission_open_ = true;
@@ -5274,7 +5402,7 @@ index 4b9aaf2..ae01b5c 100644
  #ifdef REXGLUE_ENABLE_PROFILING
      deferred_command_buffer_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
  #endif
-@@ -4825,6 +5474,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+@@ -4825,6 +5508,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
  
      // Pool pages are reclaimed per frame because small submissions may reuse them.
      uniform_buffer_pool_->Reclaim(frame_completed_);
@@ -5283,7 +5411,7 @@ index 4b9aaf2..ae01b5c 100644
      while (!single_transient_descriptors_used_.empty()) {
        const UsedSingleTransientDescriptor& used_transient_descriptor =
            single_transient_descriptors_used_.front();
-@@ -4945,6 +5596,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -4945,6 +5630,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
  
      EndRenderPass();
  
@@ -5292,7 +5420,7 @@ index 4b9aaf2..ae01b5c 100644
      // The query began outside a render pass, so it must end outside one.
      if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
        deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
-@@ -4961,6 +5614,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -4961,6 +5648,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
      shared_memory_->EndSubmission();
  
      uniform_buffer_pool_->FlushWrites();
@@ -5301,7 +5429,7 @@ index 4b9aaf2..ae01b5c 100644
  
      if (!sparse_memory_binds_.empty()) {
        sparse_buffer_bind_infos_temp_.clear();
-@@ -5040,7 +5695,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5040,7 +5729,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                                          deferred_command_buffer_.GetProfileZones().GetZoneCount(),
                                          &kSubmissionLocation);
  #endif
@@ -5318,7 +5446,7 @@ index 4b9aaf2..ae01b5c 100644
  #ifdef REXGLUE_ENABLE_PROFILING
      gpu_profile_zones_->EndSubmission();
  #endif
-@@ -5077,6 +5740,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5077,6 +5774,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
      }
      VkResult submit_result;
      {
@@ -5326,7 +5454,7 @@ index 4b9aaf2..ae01b5c 100644
        gpu::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
            vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
        submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
-@@ -5117,6 +5781,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5117,6 +5815,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
      frame_open_ = false;
      // The frame's last submission is the one that ended.
      closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
@@ -5341,7 +5469,7 @@ index 4b9aaf2..ae01b5c 100644
  
      if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
        cache_clear_requested_ = false;
-@@ -5140,6 +5812,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+@@ -5140,6 +5846,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
        ClearTransientDescriptorPools();
  
        uniform_buffer_pool_->ClearCache();
@@ -5350,7 +5478,7 @@ index 4b9aaf2..ae01b5c 100644
  
        texture_cache_->ClearCache();
  
-@@ -5326,17 +6000,16 @@ void VulkanCommandProcessor::UpdateDynamicState(
+@@ -5326,17 +6034,16 @@ void VulkanCommandProcessor::UpdateDynamicState(
      bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
      u32 normalized_color_mask, bool rasterizer_discard) {
    const xenos::RegisterFile& regs = *register_file_;
@@ -5373,7 +5501,7 @@ index 4b9aaf2..ae01b5c 100644
    } else {
      // Vulkan viewport width must be above 0, so an empty viewport moves outside the framebuffer.
      viewport.x = -1.0f;
-@@ -5350,10 +6023,11 @@ void VulkanCommandProcessor::UpdateDynamicState(
+@@ -5350,10 +6057,11 @@ void VulkanCommandProcessor::UpdateDynamicState(
  
    draw_state::Scissor scissor;
    draw_state::GetScissor(regs, scissor);
@@ -5389,7 +5517,7 @@ index 4b9aaf2..ae01b5c 100644
    VkRect2D scissor_rect;
    scissor_rect.offset.x = static_cast<i32>(scissor.offset[0]);
    scissor_rect.offset.y = static_cast<i32>(scissor.offset[1]);
-@@ -5374,10 +6048,8 @@ void VulkanCommandProcessor::UpdateDynamicState(
+@@ -5374,10 +6082,8 @@ void VulkanCommandProcessor::UpdateDynamicState(
      // Host render targets always store guest float24 [0, 1] as [0, 0.5].
      depth_bias_constant_factor *= draw_state::GetD3D10PolygonOffsetFactor(
          regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, depth_bias_force_unorm, true);
@@ -5401,7 +5529,7 @@ index 4b9aaf2..ae01b5c 100644
      // Compares the bit patterns so NaN does not invalidate on every draw.
      dynamic_depth_bias_update_needed_ |= std::bit_cast<u32>(dynamic_depth_bias_constant_factor_) !=
                                           std::bit_cast<u32>(depth_bias_constant_factor);
-@@ -5730,13 +6402,19 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+@@ -5730,13 +6436,19 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
             primitive_processing_result.line_loop_closing_index;
    system_constants_.line_loop_closing_index = primitive_processing_result.line_loop_closing_index;
  
@@ -5427,7 +5555,7 @@ index 4b9aaf2..ae01b5c 100644
  
    // The shader knows only the total plane count, so used user clip planes pack tightly.
    if (!pa_cl_clip_cntl.clip_disable) {
-@@ -5792,11 +6470,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+@@ -5792,11 +6504,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
      system_constants_.point_constant_diameter[1] = point_constant_diameter_y;
      // 2 because 1 in NDC is half the viewport axis, and 0.5 turns diameter into radius.
      f32 point_screen_diameter_to_ndc_radius_x =
@@ -5441,7 +5569,7 @@ index 4b9aaf2..ae01b5c 100644
      dirty |= system_constants_.point_screen_diameter_to_ndc_radius[0] !=
               point_screen_diameter_to_ndc_radius_x;
      dirty |= system_constants_.point_screen_diameter_to_ndc_radius[1] !=
-@@ -5992,14 +6668,206 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
+@@ -5992,14 +6702,206 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
    }
  }
  
@@ -5649,7 +5777,7 @@ index 4b9aaf2..ae01b5c 100644
    // The float constant base addresses and ranges are hardcoded, none differ on the console.
    REX_ASSERT(regs[std::to_underlying(xenos::Register::SQ_VS_CONST)] == 0x000FF000 ||
               regs[std::to_underlying(xenos::Register::SQ_VS_CONST)] == 0x00000000);
-@@ -6036,10 +6904,71 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6036,10 +6938,71 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
    }
  
@@ -5721,7 +5849,7 @@ index 4b9aaf2..ae01b5c 100644
      size_t uniform_buffer_alignment =
          static_cast<size_t>(vulkan_device->GetProperties().minUniformBufferOffsetAlignment);
      // The descriptors hold the page and the size, the offset is given at bind time.
-@@ -6061,153 +6990,213 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6061,153 +7024,213 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
      };
      if (!(current_constant_buffers_up_to_date_ &
            (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem))) {
@@ -6060,7 +6188,7 @@ index 4b9aaf2..ae01b5c 100644
    if (has_vertex_textures &&
        !kept_texture_descriptors_[0].Matches(
            texture_count_vertex, sampler_count_vertex,
-@@ -6282,7 +7271,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6282,7 +7305,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
          write_descriptor_sets.data() + write_descriptor_set_count;
      u32 texture_descriptor_set_write_count = WriteTransientTextureBindings(
          true, texture_count_vertex, sampler_count_vertex,
@@ -6069,7 +6197,7 @@ index 4b9aaf2..ae01b5c 100644
          descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
          descriptor_write_image_info_.data() + vertex_sampler_image_info_offset, write_textures);
      if (!texture_descriptor_set_write_count) {
-@@ -6298,7 +7287,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6298,7 +7321,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
          write_descriptor_sets.data() + write_descriptor_set_count;
      u32 texture_descriptor_set_write_count = WriteTransientTextureBindings(
          false, texture_count_pixel, sampler_count_pixel,
@@ -6078,7 +6206,7 @@ index 4b9aaf2..ae01b5c 100644
          descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
          descriptor_write_image_info_.data() + pixel_sampler_image_info_offset, write_textures);
      if (!texture_descriptor_set_write_count) {
-@@ -6360,19 +7349,15 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
+@@ -6360,19 +7383,15 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
    return true;
  }
  
@@ -6103,7 +6231,7 @@ index 4b9aaf2..ae01b5c 100644
    VkDescriptorSet texture_descriptor_set;
    auto textures_free_it =
        texture_transient_descriptor_sets_free_.find(texture_descriptor_set_layout_key);
-@@ -6387,19 +7372,19 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
+@@ -6387,19 +7406,19 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
        VkDescriptorPoolSize& texture_descriptor_count =
            texture_descriptor_counts[texture_descriptor_counts_count++];
        texture_descriptor_count.type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -6126,7 +6254,7 @@ index 4b9aaf2..ae01b5c 100644
      }
    }
    UsedTextureTransientDescriptorSet& used_texture_descriptor_set =
-@@ -6408,6 +7393,55 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
+@@ -6408,6 +7427,55 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
    used_texture_descriptor_set.layout = texture_descriptor_set_layout_key;
    used_texture_descriptor_set.set = texture_descriptor_set;
    REX_PERF_INC("texture_descriptor_sets_written");
@@ -6183,10 +6311,10 @@ index 4b9aaf2..ae01b5c 100644
    if (texture_count) {
      VkWriteDescriptorSet& descriptor_set_write =
 diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
-index 10e5078..574628f 100644
+index 10e5078..6872501 100644
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
-@@ -11,24 +11,32 @@
+@@ -11,28 +11,37 @@
  
  #pragma once
  
@@ -6219,7 +6347,12 @@ index 10e5078..574628f 100644
  #include "gpu/xenos/draw_state.h"
  #include "gpu/xenos/vulkan/constant_buffer_binding.h"
  #include "gpu/xenos/vulkan/deferred_command_buffer.h"
-@@ -158,6 +166,12 @@ class VulkanCommandProcessor : public CommandProcessor {
+ #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
++#include "gpu/xenos/vulkan/frame_tap.h"
+ #include "gpu/xenos/vulkan/pipeline_cache.h"
+ #include "gpu/xenos/vulkan/primitive_processor.h"
+ #include "gpu/xenos/vulkan/render_target_cache.h"
+@@ -158,6 +167,12 @@ class VulkanCommandProcessor : public CommandProcessor {
      return deferred_command_buffer_;
    }
  
@@ -6232,7 +6365,7 @@ index 10e5078..574628f 100644
    bool IsSubmissionOpen() const { return submission_open_; }
    u64 GetCurrentSubmission() const {
      return submission_completed_ + static_cast<u64>(submissions_in_flight_fences_.size()) + 1;
-@@ -241,11 +255,11 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -241,11 +256,11 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    // The returned reference is valid until a cache clear.
    VkDescriptorSetLayout GetTextureDescriptorSetLayout(bool is_vertex, size_t texture_count,
@@ -6246,7 +6379,7 @@ index 10e5078..574628f 100644
  
    /**
     * Returns a temporary GPU side buffer within a submission for tasks like texture untiling and
-@@ -331,8 +345,10 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -331,8 +346,10 @@ class VulkanCommandProcessor : public CommandProcessor {
         * references.
         */
        u32 texture_count : 16;
@@ -6258,7 +6391,7 @@ index 10e5078..574628f 100644
      };
  
      TextureDescriptorSetLayoutKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-@@ -351,7 +367,8 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -351,7 +368,8 @@ class VulkanCommandProcessor : public CommandProcessor {
      struct {
        // Pixel textures occupy the low bits because they vary more often.
        u16 texture_count_pixel;
@@ -6268,7 +6401,7 @@ index 10e5078..574628f 100644
        u16 texture_count_vertex;
        u16 sampler_count_vertex;
      };
-@@ -535,7 +552,22 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -535,7 +553,22 @@ class VulkanCommandProcessor : public CommandProcessor {
        bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
        const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
        xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask);
@@ -6292,7 +6425,7 @@ index 10e5078..574628f 100644
    /**
     * Allocates a descriptor set and fills one or two VkWriteDescriptorSet entries for images and
     * samplers.
-@@ -548,6 +580,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -548,6 +581,9 @@ class VulkanCommandProcessor : public CommandProcessor {
                                      const VkDescriptorImageInfo* texture_image_info,
                                      const VkDescriptorImageInfo* sampler_image_info,
                                      VkWriteDescriptorSet* descriptor_set_writes_out);
@@ -6302,7 +6435,7 @@ index 10e5078..574628f 100644
  
    bool device_lost_ = false;
  
-@@ -570,6 +605,23 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -570,6 +606,23 @@ class VulkanCommandProcessor : public CommandProcessor {
    static constexpr u32 kMaxFramesInFlight = 3;
    bool frame_open_ = false;
    bool frame_used_async_placeholder_pipeline_ = false;
@@ -6326,7 +6459,7 @@ index 10e5078..574628f 100644
    u64 frame_current_ = 1;
  
    /**
-@@ -593,6 +645,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -593,6 +646,7 @@ class VulkanCommandProcessor : public CommandProcessor {
    std::vector<CommandBuffer> command_buffers_writable_;
    std::deque<std::pair<u64, CommandBuffer>> command_buffers_submitted_;
    DeferredCommandBuffer deferred_command_buffer_;
@@ -6334,7 +6467,7 @@ index 10e5078..574628f 100644
  
    std::vector<VkSparseMemoryBind> sparse_memory_binds_;
    std::vector<SparseBufferBind> sparse_buffer_binds_;
-@@ -643,6 +696,91 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -643,6 +697,91 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
  
@@ -6426,7 +6559,7 @@ index 10e5078..574628f 100644
    std::unique_ptr<VulkanRenderTargetCache> render_target_cache_;
  
    std::unique_ptr<VulkanPipelineCache> pipeline_cache_;
-@@ -765,6 +903,75 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -765,6 +904,76 @@ class VulkanCommandProcessor : public CommandProcessor {
    std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
    std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
  
@@ -6492,6 +6625,7 @@ index 10e5078..574628f 100644
 +  u64 upload_pages_waited_ = 0;
 +  std::array<u64, 4> memory_logged_mb_ = {};
 +  PassTimer pass_timer_;
++  FrameTap frame_tap_;
 +  u64 pass_timer_due_ = 0;
 +
 +  /** Draws recorded since the last submission. */
@@ -6517,7 +6651,7 @@ index 4f97969..97a581e 100644
    const u32* GetOffsets() const { return offsets_.data(); }
  
 diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
-index 3415503..763ee15 100644
+index 3415503..9d8d056 100644
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
 @@ -9,6 +9,7 @@
@@ -6664,7 +6798,7 @@ index 3415503..763ee15 100644
          dfn.vkCmdBeginRenderPass(command_buffer, &render_pass_begin_info, args.contents);
        } break;
  
-@@ -163,6 +275,13 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+@@ -163,6 +275,20 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                  rex::RoundUpPow2(sizeof(ArgsVkCopyBufferToImage), alignof(VkBufferImageCopy))));
        } break;
  
@@ -6675,10 +6809,17 @@ index 3415503..763ee15 100644
 +                           args.region_count, args.regions);
 +      } break;
 +
++      case Command::kVkCopyImageToBuffer: {
++        auto& args = *reinterpret_cast<const ArgsVkCopyImageToBuffer*>(stream);
++        dfn.vkCmdCopyImageToBuffer(command_buffer, args.src_image,
++                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, args.dst_buffer, 1,
++                                   &args.region);
++      } break;
++
        case Command::kVkCopyQueryPoolResults: {
          auto& args = *reinterpret_cast<const ArgsVkCopyQueryPoolResults*>(stream);
          dfn.vkCmdCopyQueryPoolResults(command_buffer, args.query_pool, args.first_query,
-@@ -172,18 +291,28 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+@@ -172,18 +298,28 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
  
        case Command::kVkDispatch: {
          auto& args = *reinterpret_cast<const ArgsVkDispatch*>(stream);
@@ -6707,7 +6848,7 @@ index 3415503..763ee15 100644
          dfn.vkCmdDrawIndexed(command_buffer, args.index_count, args.instance_count,
                               args.first_index, args.vertex_offset, args.first_instance);
        } break;
-@@ -221,12 +350,23 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+@@ -221,12 +357,23 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
          rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
          rendering_info.flags = args.flags;
          rendering_info.renderArea = args.render_area;
@@ -6731,7 +6872,7 @@ index 3415503..763ee15 100644
          dfn.vkCmdBeginRendering(command_buffer, &rendering_info);
        } break;
  
-@@ -327,6 +467,9 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+@@ -327,6 +474,9 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
  
        case Command::kVkSetScissor: {
          auto& args = *reinterpret_cast<const ArgsVkSetScissor*>(stream);
@@ -6741,7 +6882,7 @@ index 3415503..763ee15 100644
          dfn.vkCmdSetScissor(command_buffer, args.first_scissor, args.scissor_count,
                              reinterpret_cast<const VkRect2D*>(
                                  reinterpret_cast<const u8*>(stream) +
-@@ -449,6 +592,7 @@ void DeferredCommandBuffer::CmdVkBeginRendering(const VkRenderingInfo* rendering
+@@ -449,6 +599,7 @@ void DeferredCommandBuffer::CmdVkBeginRendering(const VkRenderingInfo* rendering
    args.color_attachment_count = rendering_info->colorAttachmentCount;
    args.has_depth_attachment = rendering_info->pDepthAttachment != nullptr;
    args.has_stencil_attachment = rendering_info->pStencilAttachment != nullptr;
@@ -6750,7 +6891,7 @@ index 3415503..763ee15 100644
    if (rendering_info->colorAttachmentCount) {
      std::memcpy(args_ptr + color_attachments_offset, rendering_info->pColorAttachments,
 diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulkan/deferred_command_buffer.h
-index 6f19f47..68abcc5 100644
+index 6f19f47..c69c55d 100644
 --- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
 +++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
 @@ -19,6 +19,7 @@
@@ -6861,7 +7002,7 @@ index 6f19f47..68abcc5 100644
    }
  
    void CmdVkBindPipeline(VkPipelineBindPoint pipeline_bind_point, VkPipeline pipeline) {
-@@ -205,6 +283,28 @@ class DeferredCommandBuffer {
+@@ -205,6 +283,38 @@ class DeferredCommandBuffer {
      args.flags = flags;
    }
  
@@ -6887,10 +7028,20 @@ index 6f19f47..68abcc5 100644
 +    }
 +  }
 +
++  /** From TRANSFER_SRC_OPTIMAL. */
++  void CmdVkCopyImageToBuffer(VkImage src_image, VkBuffer dst_buffer,
++                              const VkBufferImageCopy& region) {
++    auto& args = *reinterpret_cast<ArgsVkCopyImageToBuffer*>(
++        WriteCommand(Command::kVkCopyImageToBuffer, sizeof(ArgsVkCopyImageToBuffer)));
++    args.src_image = src_image;
++    args.dst_buffer = dst_buffer;
++    args.region = region;
++  }
++
    VkBufferImageCopy* CmdVkCopyBufferToImageEmplace(VkBuffer src_buffer, VkImage dst_image,
                                                     VkImageLayout dst_image_layout,
                                                     u32 region_count) {
-@@ -241,12 +341,24 @@ class DeferredCommandBuffer {
+@@ -241,12 +351,24 @@ class DeferredCommandBuffer {
      args.flags = flags;
    }
  
@@ -6916,7 +7067,7 @@ index 6f19f47..68abcc5 100644
    }
  
    void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance) {
-@@ -254,6 +366,7 @@ class DeferredCommandBuffer {
+@@ -254,6 +376,7 @@ class DeferredCommandBuffer {
      args.vertex_count = vertex_count;
      args.instance_count = instance_count;
      args.first_vertex = first_vertex;
@@ -6924,7 +7075,7 @@ index 6f19f47..68abcc5 100644
      args.first_instance = first_instance;
    }
  
-@@ -265,6 +378,7 @@ class DeferredCommandBuffer {
+@@ -265,6 +388,7 @@ class DeferredCommandBuffer {
      args.instance_count = instance_count;
      args.first_index = first_index;
      args.vertex_offset = vertex_offset;
@@ -6932,15 +7083,16 @@ index 6f19f47..68abcc5 100644
      args.first_instance = first_instance;
    }
  
-@@ -397,6 +511,7 @@ class DeferredCommandBuffer {
+@@ -397,6 +521,8 @@ class DeferredCommandBuffer {
      kVkClearColorImage,
      kVkCopyBuffer,
      kVkCopyBufferToImage,
 +    kVkCopyImage,
++    kVkCopyImageToBuffer,
      kVkCopyQueryPoolResults,
      kVkDispatch,
      kVkDraw,
-@@ -452,6 +567,7 @@ class DeferredCommandBuffer {
+@@ -452,6 +578,7 @@ class DeferredCommandBuffer {
      VkRect2D render_area;
      u32 clear_value_count;
      VkSubpassContents contents;
@@ -6948,7 +7100,7 @@ index 6f19f47..68abcc5 100644
      // Followed by aligned optional VkClearValue[].
      static_assert(alignof(VkClearValue) <= alignof(uintmax_t));
    };
-@@ -464,6 +580,7 @@ class DeferredCommandBuffer {
+@@ -464,6 +591,7 @@ class DeferredCommandBuffer {
      u32 color_attachment_count;
      bool has_depth_attachment;
      bool has_stencil_attachment;
@@ -6956,7 +7108,7 @@ index 6f19f47..68abcc5 100644
      // Followed by a VkRenderingAttachmentInfo per color, then depth and stencil if present.
      static_assert(alignof(VkRenderingAttachmentInfo) <= alignof(uintmax_t));
    };
-@@ -528,6 +645,13 @@ class DeferredCommandBuffer {
+@@ -528,6 +656,19 @@ class DeferredCommandBuffer {
      static_assert(alignof(VkBufferCopy) <= alignof(uintmax_t));
    };
  
@@ -6967,10 +7119,16 @@ index 6f19f47..68abcc5 100644
 +    VkImageCopy regions[4];
 +  };
 +
++  struct ArgsVkCopyImageToBuffer {
++    VkImage src_image;
++    VkBuffer dst_buffer;
++    VkBufferImageCopy region;
++  };
++
    struct ArgsVkCopyBufferToImage {
      VkBuffer src_buffer;
      VkImage dst_image;
-@@ -551,6 +675,8 @@ class DeferredCommandBuffer {
+@@ -551,6 +692,8 @@ class DeferredCommandBuffer {
      u32 group_count_x;
      u32 group_count_y;
      u32 group_count_z;
@@ -6979,7 +7137,7 @@ index 6f19f47..68abcc5 100644
    };
  
    struct ArgsVkDraw {
-@@ -558,6 +684,7 @@ class DeferredCommandBuffer {
+@@ -558,6 +701,7 @@ class DeferredCommandBuffer {
      u32 instance_count;
      u32 first_vertex;
      u32 first_instance;
@@ -6987,7 +7145,7 @@ index 6f19f47..68abcc5 100644
    };
  
    struct ArgsVkDrawIndexed {
-@@ -566,6 +693,7 @@ class DeferredCommandBuffer {
+@@ -566,6 +710,7 @@ class DeferredCommandBuffer {
      u32 first_index;
      i32 vertex_offset;
      u32 first_instance;
@@ -6995,7 +7153,7 @@ index 6f19f47..68abcc5 100644
    };
  
    struct ArgsVkEndQuery {
-@@ -639,10 +767,31 @@ class DeferredCommandBuffer {
+@@ -639,10 +784,31 @@ class DeferredCommandBuffer {
  
    void* WriteCommand(Command command, size_t arguments_size_bytes);
  
@@ -7027,6 +7185,183 @@ index 6f19f47..68abcc5 100644
  #ifdef REXGLUE_ENABLE_PROFILING
    ProfileZones profile_zones_{command_stream_};
  #endif
+diff --git a/src/gpu/xenos/vulkan/frame_tap.cpp b/src/gpu/xenos/vulkan/frame_tap.cpp
+new file mode 100644
+index 0000000..9c29e5a
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/frame_tap.cpp
+@@ -0,0 +1,134 @@
++#include "gpu/xenos/vulkan/frame_tap.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <mutex>
++
++#include "gpu/xenos/host/vulkan/vulkan_objects.h"
++
++#if defined(_WIN32)
++#define REX_FRAME_TAP_API extern "C" __declspec(dllexport)
++#else
++#define REX_FRAME_TAP_API extern "C" __attribute__((visibility("default"), used))
++#endif
++
++namespace {
++
++using Clock = std::chrono::steady_clock;
++enum class State { kIdle, kCopying, kReady };
++
++std::atomic<int> g_every_ms{0};
++std::mutex g_mutex;  // for what follows
++State g_state = State::kIdle;
++const rex::u32* g_pixels = nullptr;  // 10 bits of red, green and blue from the low end
++rex::u32 g_width = 0, g_height = 0;
++Clock::time_point g_next{};
++
++}  // namespace
++
++/** Asks for a picture at most every so many milliseconds, 0 for none. */
++REX_FRAME_TAP_API void rex_frame_tap_start(int every_ms) { g_every_ms = every_ms; }
++
++/** Scales the next picture to the size as 0xAARRGGBB. Returns 0 if there is no new one. */
++REX_FRAME_TAP_API int rex_frame_tap_take(rex::u32* out, int width, int height) {
++  const std::lock_guard lock(g_mutex);
++  if (g_state != State::kReady || g_pixels == nullptr || width <= 0 || height <= 0) return 0;
++  for (int y = 0; y < height; ++y) {
++    // The average of the pixels that each one covers.
++    const rex::u32 y0 = static_cast<rex::u32>(rex::u64(y) * g_height / rex::u32(height));
++    const rex::u32 y1 =
++        std::max(y0 + 1, static_cast<rex::u32>(rex::u64(y + 1) * g_height / rex::u32(height)));
++    for (int x = 0; x < width; ++x) {
++      const rex::u32 x0 = static_cast<rex::u32>(rex::u64(x) * g_width / rex::u32(width));
++      const rex::u32 x1 =
++          std::max(x0 + 1, static_cast<rex::u32>(rex::u64(x + 1) * g_width / rex::u32(width)));
++      rex::u32 r = 0, g = 0, b = 0;
++      for (rex::u32 j = y0; j < y1; ++j) {
++        for (rex::u32 i = x0; i < x1; ++i) {
++          const rex::u32 pixel = g_pixels[size_t(j) * g_width + i];
++          r += pixel & 1023;
++          g += pixel >> 10 & 1023;
++          b += pixel >> 20 & 1023;
++        }
++      }
++      const rex::u32 count = (y1 - y0) * (x1 - x0) * 4;
++      *out++ = 0xFF000000u | std::min(255u, r / count) << 16 | std::min(255u, g / count) << 8 |
++               std::min(255u, b / count);
++    }
++  }
++  g_state = State::kIdle;
++  return 1;
++}
++
++namespace rex::gpu {
++
++bool FrameTap::IsDue() {
++  const int every = g_every_ms.load(std::memory_order_relaxed);
++  if (every <= 0) return false;
++  const std::lock_guard lock(g_mutex);
++  return g_state == State::kIdle && Clock::now() >= g_next;
++}
++
++VkBuffer FrameTap::Begin(const vulkan::VulkanDevice* device, u32 width, u32 height,
++                         u64 submission) {
++  const std::lock_guard lock(g_mutex);
++  const VkDeviceSize size = VkDeviceSize{width} * height * 4;
++  if (size > size_) {
++    const auto& dfn = device->GetFunctions();
++    if (memory_ != VK_NULL_HANDLE) {  // idle, so no submission uses it
++      dfn.vkDestroyBuffer(device->GetDevice(), buffer_, nullptr);
++      dfn.vkFreeMemory(device->GetDevice(), memory_, nullptr);
++    }
++    buffer_ = VK_NULL_HANDLE;
++    memory_ = VK_NULL_HANDLE;
++    size_ = 0;
++    g_pixels = nullptr;
++    void* mapping = nullptr;
++    if (!vulkan::objects::CreateDedicatedAllocationBuffer(
++            device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++            vulkan::objects::MemoryPurpose::kReadback, buffer_, memory_) ||
++        dfn.vkMapMemory(device->GetDevice(), memory_, 0, VK_WHOLE_SIZE, 0, &mapping) !=
++            VK_SUCCESS) {
++      g_every_ms = 0;
++      return VK_NULL_HANDLE;
++    }
++    size_ = size;
++    g_pixels = static_cast<const u32*>(mapping);
++  }
++  g_width = width;
++  g_height = height;
++  g_state = State::kCopying;
++  g_next = Clock::now() + std::chrono::milliseconds(g_every_ms.load(std::memory_order_relaxed));
++  submission_ = submission;
++  return buffer_;
++}
++
++void FrameTap::Complete(const vulkan::VulkanDevice* device, u64 completed_submission) {
++  if (g_every_ms.load(std::memory_order_relaxed) <= 0) return;
++  const std::lock_guard lock(g_mutex);
++  if (g_state == State::kCopying && submission_ <= completed_submission) {
++    VkMappedMemoryRange range{};  // for memory that the CPU caches on its own
++    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++    range.memory = memory_;
++    range.size = VK_WHOLE_SIZE;
++    device->GetFunctions().vkInvalidateMappedMemoryRanges(device->GetDevice(), 1, &range);
++    g_state = State::kReady;
++  }
++}
++
++void FrameTap::Shutdown(const vulkan::VulkanDevice* device) {
++  const std::lock_guard lock(g_mutex);
++  g_state = State::kIdle;
++  g_pixels = nullptr;
++  size_ = 0;
++  if (device != nullptr && memory_ != VK_NULL_HANDLE) {
++    const auto& dfn = device->GetFunctions();
++    dfn.vkDestroyBuffer(device->GetDevice(), buffer_, nullptr);
++    dfn.vkFreeMemory(device->GetDevice(), memory_, nullptr);
++    buffer_ = VK_NULL_HANDLE;
++    memory_ = VK_NULL_HANDLE;
++  }
++}
++
++}  // namespace rex::gpu
+diff --git a/src/gpu/xenos/vulkan/frame_tap.h b/src/gpu/xenos/vulkan/frame_tap.h
+new file mode 100644
+index 0000000..6263c25
+--- /dev/null
++++ b/src/gpu/xenos/vulkan/frame_tap.h
+@@ -0,0 +1,31 @@
++#pragma once
++
++#include <vulkan/vulkan_core.h>
++
++#include <rex/types.h>
++
++#include "gpu/xenos/host/vulkan/vulkan_device.h"
++
++namespace rex::gpu {
++
++/**
++ * Hands finished pictures of the title to the application now and then, without overlays. The
++ * application asks with the exported functions rex_frame_tap_start and rex_frame_tap_take.
++ */
++class FrameTap {
++ public:
++  void Shutdown(const vulkan::VulkanDevice* device);
++  /** Whether the picture that was just made is wanted. */
++  bool IsDue();
++  /** The buffer to copy the picture to, 4 bytes a pixel, or VK_NULL_HANDLE. */
++  VkBuffer Begin(const vulkan::VulkanDevice* device, u32 width, u32 height, u64 submission);
++  void Complete(const vulkan::VulkanDevice* device, u64 completed_submission);
++
++ private:
++  VkBuffer buffer_ = VK_NULL_HANDLE;
++  VkDeviceMemory memory_ = VK_NULL_HANDLE;
++  VkDeviceSize size_ = 0;
++  u64 submission_ = 0;
++};
++
++}  // namespace rex::gpu
 diff --git a/src/gpu/xenos/vulkan/pass_timer.cpp b/src/gpu/xenos/vulkan/pass_timer.cpp
 new file mode 100644
 index 0000000..d1d324b
@@ -9323,10 +9658,36 @@ index b1e710b..9dc0c40 100644
                           kRumbleDurationMs)) {
      return Err(ErrorCategory::kPlatform, "the pad refused the vibration");
 diff --git a/src/kernel/xam/xam_forwards.cpp b/src/kernel/xam/xam_forwards.cpp
-index a698da5..0d16323 100644
+index a698da5..357044d 100644
 --- a/src/kernel/xam/xam_forwards.cpp
 +++ b/src/kernel/xam/xam_forwards.cpp
-@@ -166,6 +166,11 @@ REX_XAM_FORWARD(__imp__XamLoaderGetLaunchDataSize)
+@@ -36,6 +36,7 @@ REX_XAM_FORWARD(__imp__NetDll_WSASendTo)
+ REX_XAM_FORWARD(__imp__NetDll_WSASetEvent)
+ REX_XAM_FORWARD(__imp__NetDll_WSASetLastError)
+ REX_XAM_FORWARD(__imp__NetDll_WSAStartup)
++REX_XAM_FORWARD(__imp__NetDll_WSAStartupEx)
+ REX_XAM_FORWARD(__imp__NetDll_WSAWaitForMultipleEvents)
+ REX_XAM_FORWARD(__imp__NetDll_XNetCleanup)
+ REX_XAM_FORWARD(__imp__NetDll_XNetDnsLookup)
+@@ -47,14 +48,17 @@ REX_XAM_FORWARD(__imp__NetDll_XNetGetTitleXnAddr)
+ REX_XAM_FORWARD(__imp__NetDll_XNetInAddrToString)
+ REX_XAM_FORWARD(__imp__NetDll_XNetInAddrToXnAddr)
+ REX_XAM_FORWARD(__imp__NetDll_XNetQosListen)
++REX_XAM_FORWARD(__imp__NetDll_XNetQosLookup)
+ REX_XAM_FORWARD(__imp__NetDll_XNetQosRelease)
+ REX_XAM_FORWARD(__imp__NetDll_XNetQosServiceLookup)
+ REX_XAM_FORWARD(__imp__NetDll_XNetRandom)
+ REX_XAM_FORWARD(__imp__NetDll_XNetSetSystemLinkPort)
+ REX_XAM_FORWARD(__imp__NetDll_XNetStartup)
++REX_XAM_FORWARD(__imp__NetDll_XNetStartupEx)
+ REX_XAM_FORWARD(__imp__NetDll_XNetXnAddrToInAddr)
+ REX_XAM_FORWARD(__imp__NetDll_XNetXnAddrToMachineId)
+ REX_XAM_FORWARD(__imp__NetDll___WSAFDIsSet)
++REX_XAM_FORWARD(__imp__NetDll_XnpLogonGetStatus)
+ REX_XAM_FORWARD(__imp__NetDll_accept)
+ REX_XAM_FORWARD(__imp__NetDll_bind)
+ REX_XAM_FORWARD(__imp__NetDll_closesocket)
+@@ -166,6 +170,11 @@ REX_XAM_FORWARD(__imp__XamLoaderGetLaunchDataSize)
  REX_XAM_FORWARD(__imp__XamLoaderLaunchTitle)
  REX_XAM_FORWARD(__imp__XamLoaderSetLaunchData)
  REX_XAM_FORWARD(__imp__XamLoaderTerminateTitle)
@@ -9339,7 +9700,7 @@ index a698da5..0d16323 100644
  REX_XAM_FORWARD(__imp__XamNotifyCreateListenerInternal)
  REX_XAM_FORWARD(__imp__XamNuiGetDeviceStatus)
 diff --git a/src/kernel/xam/xam_stub.cpp b/src/kernel/xam/xam_stub.cpp
-index e044c21..a2fca6f 100644
+index e044c21..4e454a3 100644
 --- a/src/kernel/xam/xam_stub.cpp
 +++ b/src/kernel/xam/xam_stub.cpp
 @@ -560,11 +560,6 @@ REX_EXPORT_STUB(__imp__XamLrcSetTitlePort);
@@ -9354,6 +9715,164 @@ index e044c21..a2fca6f 100644
  REX_EXPORT_STUB(__imp__XamMoveFile);
  REX_EXPORT_STUB(__imp__XamNetworkStatusAddAddress);
  REX_EXPORT_STUB(__imp__XamNetworkStatusGetInformation);
+@@ -1149,7 +1144,6 @@ REX_EXPORT_STUB(__imp__NetDll_UpnpStartup);
+ REX_EXPORT_STUB(__imp__NetDll_WSAEventSelect);
+ REX_EXPORT_STUB(__imp__NetDll_WSARecv);
+ REX_EXPORT_STUB(__imp__NetDll_WSASend);
+-REX_EXPORT_STUB(__imp__NetDll_WSAStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpCloseHandle);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpConnect);
+ REX_EXPORT_STUB(__imp__NetDll_XHttpCrackUrl);
+@@ -1184,12 +1178,10 @@ REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
+ REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
+ REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
+-REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
+ REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
+-REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
+@@ -1220,7 +1212,6 @@ REX_EXPORT_STUB(__imp__NetDll_XnpLogonClearQEvent);
+ REX_EXPORT_STUB(__imp__NetDll_XnpLogonGetChallenge);
+ REX_EXPORT_STUB(__imp__NetDll_XnpLogonGetQFlags);
+ REX_EXPORT_STUB(__imp__NetDll_XnpLogonGetQVals);
+-REX_EXPORT_STUB(__imp__NetDll_XnpLogonGetStatus);
+ REX_EXPORT_STUB(__imp__NetDll_XnpLogonSetChallengeResponse);
+ REX_EXPORT_STUB(__imp__NetDll_XnpLogonSetPState);
+ REX_EXPORT_STUB(__imp__NetDll_XnpLogonSetQEvent);
+diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
+index bc641a1..e1e35f5 100644
+--- a/src/kernel/xma/context.cpp
++++ b/src/kernel/xma/context.cpp
+@@ -102,7 +102,7 @@ bool XMAContext::Work() {
+   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
+ 
+   if (data.IsConsumeOnlyContext()) {
+-    if (current_frame_remaining_subframes_ == 0) {
++    if (current_frame_remaining_subframes_ == 0 && !FlushCarry(data)) {
+       return true;
+     }
+     Consume(&output_rb, &data);
+@@ -125,7 +125,8 @@ bool XMAContext::Work() {
+     Decode(&data);
+     wrote_any |= (Consume(&output_rb, &data) > 0);
+ 
+-    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0) ||
++    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0 &&
++         !FlushCarry(data)) ||
+         data.error_status == 4) {
+       break;
+     }
+@@ -185,6 +186,8 @@ void XMAContext::ResetDecoderState() {
+   decoded_frame_.fill(0);
+   carry_frame_.fill(0);
+   carry_valid_ = false;
++  is_stream_ = false;
++  carry_flushed_ = false;
+   pending_output_limit_ = 0;
+   pending_start_skip_ = 0;
+   current_frame_remaining_subframes_ = 0;
+@@ -508,12 +511,38 @@ bool XMAContext::DecodePacket(AVCodecContext* av_context, const AVPacket* av_pac
+   return true;
+ }
+ 
++bool XMAContext::FlushCarry(const XMA_CONTEXT_DATA& data) {
++  // A frame is only complete with the head of the next one. The last has none, and without it a
++  // sound of a tenth of a second would lose a sixth of its length.
++  const u8 subframes = static_cast<u8>(4 << data.is_stereo);
++  if (!carry_valid_ || is_stream_ || data.loop_count ||
++      remaining_subframe_blocks_in_output_buffer_ <
++          static_cast<i32>(subframes) + static_cast<i32>(data.output_buffer_padding)) {
++    return false;
++  }
++  const size_t pad_bytes = kDecoderStartPadding * kBytesPerSample << data.is_stereo;
++  const size_t carry_bytes = (kBytesPerFrameChannel << data.is_stereo) - pad_bytes;
++  std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
++  std::memset(raw_frame_.data() + carry_bytes, 0, pad_bytes);
++  current_frame_remaining_subframes_ = subframes;
++  loop_frame_output_limit_ = pending_output_limit_;
++  current_frame_remaining_subframes_ -=
++      std::min(pending_start_skip_, current_frame_remaining_subframes_);
++  carry_valid_ = false;
++  carry_flushed_ = true;
++  return current_frame_remaining_subframes_ != 0;
++}
++
+ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
+   REX_PROFILE_SCOPE("apu");
+ 
+   if (!data->IsAnyInputBufferValid()) {
+     return;
+   }
++  if (carry_flushed_ || (data->input_buffer_0_valid && data->input_buffer_1_valid)) {
++    carry_flushed_ = false;
++    is_stream_ = true;
++  }
+ 
+   if (current_frame_remaining_subframes_ > 0) {
+     return;
+diff --git a/src/kernel/xma/context.h b/src/kernel/xma/context.h
+index 9072812..7556867 100644
+--- a/src/kernel/xma/context.h
++++ b/src/kernel/xma/context.h
+@@ -254,6 +254,8 @@ class XMAContext {
+    * @param data The context data.
+    */
+   void Decode(XMA_CONTEXT_DATA* data);
++  /** Completes the last frame of a sound with silence. Returns whether there is one to consume. */
++  bool FlushCarry(const XMA_CONTEXT_DATA& data);
+   u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
+   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
+   void ClearLocked(XMA_CONTEXT_DATA* data);
+@@ -313,6 +315,9 @@ class XMAContext {
+   bool loop_start_skip_pending_ = false;
+ 
+   bool carry_valid_ = false;
++  /** Whether input followed other input, which then can't be the end when there is none. */
++  bool is_stream_ = false;
++  bool carry_flushed_ = false;
+   /**
+    * Pending limit and skip belong to the frame being assembled,
+    * so they apply one decode after the frame they belong to.
+diff --git a/src/ppc/dispatch.cpp b/src/ppc/dispatch.cpp
+index 70fb93d..822d303 100644
+--- a/src/ppc/dispatch.cpp
++++ b/src/ppc/dispatch.cpp
+@@ -33,21 +33,26 @@ void Trap(PPCContext& ctx, u8* /*base*/, u16 trap_type) {
+ }
+ 
+ namespace {
+-std::unordered_map<u32, std::jmp_buf>& JumpBuffers() {
+-  thread_local std::unordered_map<u32, std::jmp_buf> buffers;
++
++/** longjmp of Windows needs 16 byte alignment, which jmp_buf does not say with MinGW. */
++struct alignas(16) JumpBuffer {
++  std::jmp_buf value;
++};
++std::unordered_map<u32, JumpBuffer>& JumpBuffers() {
++  thread_local std::unordered_map<u32, JumpBuffer> buffers;
+   return buffers;
+ }
+ }  // namespace
+ 
+ std::jmp_buf& GetJumpBuffer(u32 address) {
+-  return JumpBuffers()[address];
++  return JumpBuffers()[address].value;
+ }
+ 
+ void LongJump(u32 address, int value) {
+   auto& buffers = JumpBuffers();
+   const auto it = buffers.find(address);
+   if (it != buffers.end()) {
+-    std::longjmp(it->second, value);
++    std::longjmp(it->second.value, value);
+   }
+   std::abort();
+ }
 diff --git a/src/ui/prompt.cpp b/src/ui/prompt.cpp
 index 079513a..70189ac 100644
 --- a/src/ui/prompt.cpp
@@ -9754,11 +10273,1325 @@ index 55313d3..588e737 100644
  
    [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info,
                                           IAchievementRegistry& achievements) override;
+diff --git a/src/xam/CMakeLists.txt b/src/xam/CMakeLists.txt
+index 87ea8f4..a117752 100644
+--- a/src/xam/CMakeLists.txt
++++ b/src/xam/CMakeLists.txt
+@@ -7,6 +7,7 @@ set(REXXAM_SOURCES
+     app_manager.cpp
+     enumerator_object.cpp
+     socket_object.cpp
++    netplay.cpp
+     content_manager.cpp
+     content_package.cpp
+     user_profile.cpp
+@@ -85,7 +86,7 @@ foreach (xam_target rexxam-objects rexxam)
+   endif ()
+ 
+   if (WIN32)
+-    target_link_libraries(${xam_target} PRIVATE ws2_32)
++    target_link_libraries(${xam_target} PRIVATE ws2_32 iphlpapi)
+     target_compile_definitions(${xam_target} PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+   endif ()
+ endforeach ()
+diff --git a/src/xam/app/xgi_app.cpp b/src/xam/app/xgi_app.cpp
+index f0bed6d..f4e7fbb 100644
+--- a/src/xam/app/xgi_app.cpp
++++ b/src/xam/app/xgi_app.cpp
+@@ -10,6 +10,10 @@
+  */
+ 
+ #include "xam/app/xam_apps.h"
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <vector>
+ #include <rex/logging/log_category.h>
+ #include "xam/categories.h"
+ #include <rex/kernel/heap.h>
+@@ -17,6 +21,7 @@
+ #include <rex/xam/achievement_manager.h>
+ #include <rex/xam/app_manager.h>
+ #include <rex/xam/title_lifecycle.h>
++#include "xam/netplay.h"
+ #include "xam/stub_log.h"
+ 
+ namespace rex {
+@@ -26,6 +31,135 @@ using namespace rex::kernel;
+ namespace apps {
+ using namespace rex::kernel;
+ 
++namespace {
++
++void netplay_join(const XAMKernelInterfaces& title, u32 object, u32 count, u32 xuids, u32 indices,
++                  u32 privates, bool join) {
++  if (!netplay::IsOn()) {
++    return;
++  }
++  const auto read = [&](u32 list, u32 i) -> u32 {
++    return list ? u32{memory::load<be_u32>(title.membase.TranslateVirtual(list + i * 4))} : 0;
++  };
++  const bool found = netplay::WithSession(object, [&](netplay::Session& session) {
++    for (u32 i = 0; i < count; ++i) {
++      netplay::Member member;
++      if (xuids) {
++        member.xuid = memory::load<be_u64>(title.membase.TranslateVirtual(xuids + i * 8));
++      } else {
++        member.xuid = netplay::OnlineXuid();
++        member.user_index = read(indices, i);
++      }
++      member.is_private = read(privates, i) != 0;
++      std::erase_if(session.members,
++                    [&](const netplay::Member& other) { return other.xuid == member.xuid; });
++      if (join) {
++        session.members.push_back(member);
++      }
++      REXXAM_INFO("Netplay: {} {} {:016X}, {} in the session", xuids ? "remote" : "local",
++                  join ? "joins" : "leaves", member.xuid, session.members.size());
++    }
++  });
++  if (!found) {
++    REXXAM_WARN("Netplay: no session {:08X}", object);
++  }
++}
++
++void netplay_results(auto& membase, const std::vector<netplay::Listing>& found, u32 results,
++                     u32 size) {
++  constexpr u32 kResult = 0x5C;
++  u8* header = membase.TranslateVirtual(results);
++  u32 at = results + 8 + kResult * static_cast<u32>(found.size());
++  if (size < 8 || at > results + size) {
++    return;
++  }
++  memory::store<be_u32>(header, static_cast<u32>(found.size()));
++  memory::store<be_u32>(header + 4, results + 8);
++  for (size_t i = 0; i < found.size(); ++i) {
++    const netplay::Listing& one = found[i];
++    u8* out = header + 8 + kResult * i;
++    std::memcpy(out, &one.info, sizeof(one.info));
++    at = (at + 7) & ~7u;
++    const u32 properties = at;
++    const u32 contexts = properties + static_cast<u32>(one.properties.size()) * 24;
++    const u32 end = contexts + static_cast<u32>(one.contexts.size()) * 8;
++    const bool fits = end <= results + size;
++    memory::store<be_u32>(out + 0x3C, one.public_slots - std::min(one.public_slots, one.public_filled));
++    memory::store<be_u32>(out + 0x40,
++                          one.private_slots - std::min(one.private_slots, one.private_filled));
++    memory::store<be_u32>(out + 0x44, one.public_filled);
++    memory::store<be_u32>(out + 0x48, one.private_filled);
++    memory::store<be_u32>(out + 0x4C, fits ? static_cast<u32>(one.properties.size()) : 0);
++    memory::store<be_u32>(out + 0x50, fits ? static_cast<u32>(one.contexts.size()) : 0);
++    memory::store<be_u32>(out + 0x54, fits ? properties : 0);
++    memory::store<be_u32>(out + 0x58, fits ? contexts : 0);
++    if (!fits) {
++      continue;
++    }
++    for (size_t k = 0; k < one.properties.size(); ++k) {
++      u8* to = membase.TranslateVirtual(properties + static_cast<u32>(k) * 24);
++      memory::store<be_u32>(to, one.properties[k].id);
++      memory::store<be_u32>(to + 4, 0);
++      std::memcpy(to + 8, one.properties[k].data.data(), 16);
++    }
++    for (size_t k = 0; k < one.contexts.size(); ++k) {
++      u8* to = membase.TranslateVirtual(contexts + static_cast<u32>(k) * 8);
++      memory::store<be_u32>(to, one.contexts[k].id);
++      memory::store<be_u32>(to + 4, one.contexts[k].value);
++    }
++    at = end;
++  }
++}
++
++/** XSESSION_LOCAL_DETAILS and the members behind it. */
++void netplay_details(auto& membase, u32 object, u32 size_ptr, u32 out_ptr) {
++  if (!size_ptr || !out_ptr) {
++    return;
++  }
++  constexpr u32 kDetails = 0x80;
++  const u32 room = memory::load<be_u32>(membase.TranslateVirtual(size_ptr));
++  if (room < kDetails) {
++    return;
++  }
++  u8* out = membase.TranslateVirtual(out_ptr);
++  std::memset(out, 0, room);
++  netplay::WithSession(object, [&](netplay::Session& session) {
++    const netplay::Listing& listing = session.listing;
++    u32 public_filled = 0, private_filled = 0, game_type = 0;
++    for (const netplay::Member& member : session.members) {
++      ++(member.is_private ? private_filled : public_filled);
++    }
++    const u32 returned =
++        std::min<u32>(static_cast<u32>(session.members.size()), (room - kDetails) / 16);
++    const u32 values[] = {session.host ? 0u : 0xFEu,
++                          game_type,
++                          0,
++                          listing.flags,
++                          listing.public_slots,
++                          listing.private_slots,
++                          listing.public_slots - std::min(listing.public_slots, public_filled),
++                          listing.private_slots - std::min(listing.private_slots, private_filled),
++                          static_cast<u32>(session.members.size()),
++                          returned,
++                          session.state};
++    for (size_t i = 0; i < std::size(values); ++i) {
++      memory::store<be_u32>(out + i * 4, values[i]);
++    }
++    memory::store<be_u64>(out + 0x30, listing.nonce);
++    std::memcpy(out + 0x38, &listing.info, sizeof(listing.info));
++    memory::store<be_u32>(out + 0x7C, out_ptr + kDetails);
++    for (u32 i = 0; i < returned; ++i) {
++      u8* to = out + kDetails + i * 16;
++      memory::store<be_u64>(to, session.members[i].xuid);
++      memory::store<be_u32>(to + 8, session.members[i].user_index);
++      memory::store<be_u32>(to + 12, session.members[i].is_private ? 1 : 0);
++    }
++    memory::store<be_u32>(membase.TranslateVirtual(size_ptr), kDetails + returned * 16);
++  });
++}
++
++}  // namespace
++
+ XGIApp::XGIApp(const XAMKernelInterfaces& title, rex::xam::IAchievementManager& achievements)
+     : rex::xam::XAMApplet(title, 0xFB), achievements_(achievements) {}
+ 
+@@ -45,6 +179,9 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       u32 context_value = args->context_value;
+       REXXAM_DEBUG("XGIUserSetContextEx({:08X}, {:08X}, {:08X})", user_index, context_id,
+                    context_value);
++      if (netplay::IsOn()) {
++        netplay::SetContext(context_id, context_value);
++      }
+       return kernel::X_E_SUCCESS;
+     }
+     case 0x000B0007: {
+@@ -62,6 +199,12 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       u32 value_ptr = args->value_ptr;
+       REXXAM_DEBUG("XGIUserSetPropertyEx({:08X}, {:08X}, {}, {:08X})", user_index, property_id,
+                    value_size, value_ptr);
++      if (netplay::IsOn() && value_ptr && value_size > 0 && value_size <= 8) {
++        std::array<u8, 16> data{};
++        data[0] = static_cast<u8>(property_id >> 28);  // the type
++        std::memcpy(&data[8], membase_.TranslateVirtual(value_ptr), value_size);
++        netplay::SetProperty(property_id, data);
++      }
+       return kernel::X_E_SUCCESS;
+     }
+     case 0x000B0008: {
+@@ -136,6 +279,22 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+           "{:08X})",
+           session_ptr, flags, num_slots_public, num_slots_private, user_xuid, session_info_ptr,
+           nonce_ptr);
++      if (netplay::IsOn()) {
++        netplay::Session session;
++        session.host = (flags & 1) != 0;
++        session.listing.flags = flags;
++        session.listing.public_slots = num_slots_public;
++        session.listing.private_slots = num_slots_private;
++        auto* info = membase_.TranslateVirtual<netplay::SessionInfo*>(session_info_ptr);
++        session.listing.info = *info;
++        netplay::CreateSession(session_ptr, std::move(session));
++        netplay::WithSession(session_ptr, [&](netplay::Session& made) {
++          *info = made.listing.info;
++          if (nonce_ptr) {
++            memory::store<be_u64>(membase_.TranslateVirtual(nonce_ptr), made.listing.nonce);
++          }
++        });
++      }
+       return kernel::X_E_SUCCESS;
+     }
+     case 0x000B0011: {
+@@ -154,6 +313,9 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       u64 session_nonce = args->session_nonce;
+ 
+       REXXAM_DEBUG("XGISessionDelete({:08X}, {:08X}, {:016X})", obj_ptr, flags, session_nonce);
++      if (netplay::IsOn()) {
++        netplay::DeleteSession(obj_ptr);
++      }
+ 
+       return kernel::X_E_SUCCESS;
+     }
+@@ -177,6 +339,16 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       REXXAM_DEBUG("{}({:08X}, {}, {}, {:08X}, {:08X})",
+                    is_local ? "XGISessionJoinLocal" : "XGISessionJoinRemote", session_ptr,
+                    user_count, xuid_array_ptr, user_index_array, private_slots_array);
++      netplay_join(title_, session_ptr, user_count, xuid_array_ptr, user_index_array,
++                   private_slots_array, true);
++      return kernel::X_E_SUCCESS;
++    }
++    case 0x000B0013: {
++      const auto word = [&](u32 i) -> u32 {
++        return memory::load<be_u32>(membase_.TranslateVirtual(buffer_ptr + i * 4));
++      };
++      REXXAM_DEBUG("XGISessionLeave({:08X}, {}, {:08X})", word(0), word(1), word(2));
++      netplay_join(title_, word(0), word(1), word(2), word(3), 0, false);
+       return kernel::X_E_SUCCESS;
+     }
+     case 0x000B0014: {
+@@ -195,6 +367,9 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       u64 session_nonce = args->session_nonce;
+ 
+       REXXAM_DEBUG("XSessionStart({:08X}, {:08X}, {:016X})", obj_ptr, flags, session_nonce);
++      if (netplay::IsOn()) {
++        netplay::WithSession(obj_ptr, [](netplay::Session& session) { session.state = 2; });
++      }
+ 
+       return kernel::X_STATUS_SUCCESS;
+     }
+@@ -214,6 +389,9 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       u64 session_nonce = args->session_nonce;
+ 
+       REXXAM_DEBUG("XSessionEnd({:08X}, {:08X}, {:016X})", obj_ptr, flags, session_nonce);
++      if (netplay::IsOn()) {
++        netplay::WithSession(obj_ptr, [](netplay::Session& session) { session.state = 3; });
++      }
+ 
+       return kernel::X_E_SUCCESS;
+     }
+@@ -245,6 +423,23 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       REXXAM_DEBUG("XSessionSearch({}, {}, {}, {}, {}, {:08X}, {:08X}, {}, {:08X})", proc_index,
+                    user_index, num_results, num_props, num_ctx, props_ptr, ctx_ptr,
+                    results_buffer_size, search_results_ptr);
++      if (netplay::IsOn()) {
++        std::vector<netplay::Context> contexts;
++        std::vector<netplay::Property> properties;
++        for (u32 i = 0; i < num_ctx; ++i) {
++          const u8* at = membase_.TranslateVirtual(ctx_ptr + i * 8);
++          contexts.push_back({memory::load<be_u32>(at), memory::load<be_u32>(at + 4)});
++        }
++        for (u32 i = 0; i < num_props; ++i) {
++          const u8* at = membase_.TranslateVirtual(props_ptr + i * 24);
++          netplay::Property property;
++          property.id = memory::load<be_u32>(at);
++          std::memcpy(property.data.data(), at + 8, 16);
++          properties.push_back(property);
++        }
++        netplay_results(membase_, netplay::Search(nullptr, num_results, contexts, properties),
++                        search_results_ptr, results_buffer_size);
++      }
+       return kernel::X_E_SUCCESS;
+     }
+     case 0x000B0018: {
+@@ -265,6 +460,13 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+ 
+       REXXAM_DEBUG("XSessionModify({:08X}, {:08X}, {:08X}, {:08X})", obj_ptr, flags,
+                    max_public_slots, max_private_slots);
++      if (netplay::IsOn()) {
++        netplay::WithSession(obj_ptr, [&](netplay::Session& session) {
++          session.listing.flags = (session.listing.flags & 1) | (flags & ~1u);
++          session.listing.public_slots = max_public_slots;
++          session.listing.private_slots = memory::load<be_u32>(membase_.TranslateVirtual(buffer_ptr + 12));
++        });
++      }
+ 
+       return kernel::X_E_SUCCESS;
+     }
+@@ -322,6 +524,10 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+ 
+       REXXAM_DEBUG("XSessionGetDetails({:08X}, {}, {:08X}, {}, {}, {})", obj_ptr,
+                    details_buffer_size, session_details_ptr, reserved1, reserved2, reserved3);
++      if (netplay::IsOn()) {
++        // The second field is a pointer to the size of the buffer.
++        netplay_details(membase_, obj_ptr, details_buffer_size, session_details_ptr);
++      }
+ 
+       return kernel::X_E_SUCCESS;
+     }
+@@ -417,6 +623,12 @@ kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 b
+       REXXAM_DEBUG("XSessionSearchByID({}, {:08X}, {:08X}, {:08X}, {:08X}, {}, {}, {})", user_index,
+                    num_session_ids, session_ids_ptr, results_buffer_size, search_results_ptr,
+                    reserved1, reserved2, reserved3);
++      if (netplay::IsOn()) {
++        // {user index, session ID of 8 bytes, buffer size, buffer}
++        const u8* at = membase_.TranslateVirtual(buffer_ptr);
++        netplay_results(membase_, netplay::Search(at + 4, 1, {}, {}), memory::load<be_u32>(at + 16),
++                        memory::load<be_u32>(at + 12));
++      }
+ 
+       return kernel::X_E_SUCCESS;
+     }
+diff --git a/src/xam/netplay.cpp b/src/xam/netplay.cpp
+new file mode 100644
+index 0000000..465561c
+--- /dev/null
++++ b/src/xam/netplay.cpp
+@@ -0,0 +1,840 @@
++/**
++ * @file        xam/netplay.cpp
++ *
++ * @license     BSD 3-Clause License
++ */
++
++#include "xam/netplay.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <map>
++#include <mutex>
++#include <random>
++#include <thread>
++
++#include <rex/logging/log_category.h>
++#include <rex/platform.h>
++#include "xam/categories.h"
++
++#if REX_PLATFORM_WIN32
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <iphlpapi.h>
++#else
++#include <arpa/inet.h>
++#include <netdb.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#endif
++
++namespace rex::xam::netplay {
++namespace {
++
++using Clock = std::chrono::steady_clock;
++
++constexpr u16 kFirstPort = 31360;
++constexpr u16 kPorts = 6;  // copies on one computer take the next one
++constexpr u32 kMagic = 0x52584E31;  // "RXN1"
++constexpr size_t kLargest = 1500;
++constexpr size_t kQueue = 512;
++
++enum Type : u8 { kData = 1, kSearch = 2, kFound = 3, kPing = 4, kPong = 5, kHello = 6 };
++
++// The server that passes packets between the players of a room, see relay.py of the app.
++constexpr u32 kRelayMagic = 0x31525852;  // "RXR1"
++enum RelayType : u8 { kJoin = 1, kChallenge, kWelcome, kRefused, kForward, kLeave, kPacket };
++constexpr u8 kRelayVersion = 1;
++constexpr Mac kEverybody = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
++
++/** Little endian writer and checked reader of the packets. */
++struct Writer {
++  std::vector<u8> bytes;
++  void Raw(const void* data, size_t size) {
++    const u8* from = static_cast<const u8*>(data);
++    bytes.insert(bytes.end(), from, from + size);
++  }
++  void U(u64 value, int size) {
++    for (int i = 0; i < size; ++i) bytes.push_back(static_cast<u8>(value >> (8 * i)));
++  }
++};
++
++struct Reader {
++  const u8* data;
++  size_t size;
++  bool good = true;
++  bool Raw(void* to, size_t count) {
++    if (!good || count > size) {
++      good = false;
++      std::memset(to, 0, count);
++      return false;
++    }
++    std::memcpy(to, data, count);
++    data += count;
++    size -= count;
++    return true;
++  }
++  u64 U(int count) {
++    u8 raw[8] = {};
++    Raw(raw, static_cast<size_t>(count));
++    u64 value = 0;
++    for (int i = 0; i < count; ++i) value |= u64{raw[i]} << (8 * i);
++    return value;
++  }
++};
++
++struct Datagram {
++  u32 address;
++  u16 port;
++  std::vector<u8> data;
++};
++
++struct GuestSocket {
++  u16 port = 0;
++  std::deque<Datagram> queue;
++};
++
++struct Peer {
++  Mac mac{};
++  sockaddr_in endpoint{};
++};
++
++u32 AddressOfMac(const Mac& mac) {
++  // 10.x.y.z of the last three bytes, which are random.
++  const u8 raw[4] = {10, mac[3], mac[4], mac[5]};
++  u32 address;
++  std::memcpy(&address, raw, 4);
++  return address;
++}
++
++class Net {
++ public:
++  static Net& Get() {
++    static Net* net = new Net();  // never destroyed: the title's threads can outlive the exit
++    return *net;
++  }
++
++  Net() {
++    const char* name = std::getenv("REX_NETPLAY");
++    if (name == nullptr || *name == 0) {
++      return;
++    }
++    name_ = std::string(name).substr(0, 15);
++#if REX_PLATFORM_WIN32
++    WSADATA data;
++    WSAStartup(MAKEWORD(2, 2), &data);
++#endif
++    std::random_device random;
++    for (u8& b : mac_) b = static_cast<u8>(random());
++    mac_[0] = 0x02;  // locally administered
++    address_ = AddressOfMac(mac_);
++    socket_ = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++    int yes = 1;
++    setsockopt(socket_, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof(yes));
++    int room = 1 << 20;
++    setsockopt(socket_, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&room), sizeof(room));
++    bool bound = false;
++    for (u16 i = 0; i < kPorts && !bound; ++i) {
++      sockaddr_in own{};
++      own.sin_family = AF_INET;
++      own.sin_port = htons(static_cast<u16>(kFirstPort + i));
++      own.sin_addr.s_addr = htonl(INADDR_ANY);
++      bound = ::bind(socket_, reinterpret_cast<sockaddr*>(&own), sizeof(own)) == 0;
++      if (bound) port_ = static_cast<u16>(kFirstPort + i);
++    }
++#if REX_PLATFORM_WIN32
++    // Without this a packet to a port that nobody listens on fails later reads of this socket.
++    BOOL report = FALSE;
++    DWORD size = 0;
++    WSAIoctl(socket_, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &report, sizeof(report),
++             nullptr, 0, &size, nullptr, nullptr);
++#endif
++    if (!bound) {
++      REXXAM_ERROR("Netplay: no free port from {} to {}", kFirstPort, kFirstPort + kPorts - 1);
++      return;
++    }
++    on_ = true;
++    REXXAM_INFO("Netplay: '{}' on port {}, console {:02X}{:02X}{:02X}", name_, port_, mac_[3],
++                mac_[4], mac_[5]);
++    const char* code = std::getenv("REX_NETPLAY_ROOM");
++    const char* server = std::getenv("REX_NETPLAY_SERVER");
++    room_ = code != nullptr && *code != 0;
++    std::thread([this] { Listen(); }).detach();
++    if (room_) {
++      std::thread([this, room = std::string(code), where = std::string(server ? server : "")] {
++        StayInRoom(where, room);
++      }).detach();
++    }
++  }
++
++  Writer Begin(Type type) const {
++    Writer packet;
++    packet.U(kMagic, 4);
++    packet.U(type, 1);
++    packet.Raw(mac_.data(), 6);
++    return packet;
++  }
++
++  /** To a console: straight in the local network, through the server in a room. */
++  void Send(const Writer& packet, const Mac& mac, const sockaddr_in& to) const {
++    if (!room_) {
++      SendRaw(packet, to);
++      return;
++    }
++    const u64 token = token_;
++    if (token == 0) return;  // not in the room yet
++    Writer outer;
++    outer.U(kRelayMagic, 4);
++    outer.U(kForward, 1);
++    outer.U(token, 8);
++    outer.Raw(mac.data(), 6);
++    outer.Raw(packet.bytes.data(), packet.bytes.size());
++    SendRaw(outer, relay_);
++  }
++
++  /** Whether the game plays with others or looks for them. Only then it is in the room, so that a room
++   * is not full of people who play alone. */
++  bool Wanted() {
++    const std::lock_guard lock(mutex_);
++    return !sessions_.empty() || Clock::now() - asked_.load() < std::chrono::seconds(120);
++  }
++
++  bool InRoom() const {
++    return token_ != 0 && Clock::now() - last_welcome_.load() < std::chrono::seconds(12);
++  }
++
++  /** Before a search: enters the room, if that is not done yet. */
++  void Enter() {
++    if (!on_ || !room_) return;
++    asked_ = Clock::now();
++    for (int i = 0; i < 60 && !InRoom(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
++  }
++
++  /** Finds the server, joins the room when the game needs it and stays in it. */
++  void StayInRoom(std::string server, std::string room) {
++    const size_t space = server.find(' ');
++    const std::string host = server.substr(0, space);
++    const std::string port = space == std::string::npos ? "31370" : server.substr(space + 1);
++    for (;;) {
++      addrinfo wanted{}, *found = nullptr;
++      wanted.ai_family = AF_INET;
++      wanted.ai_socktype = SOCK_DGRAM;
++      if (::getaddrinfo(host.c_str(), port.c_str(), &wanted, &found) == 0 && found != nullptr) {
++        sockaddr_in to{};
++        std::memcpy(&to, found->ai_addr, sizeof(to));
++        ::freeaddrinfo(found);
++        const std::lock_guard lock(mutex_);
++        relay_ = to;
++        break;
++      }
++      REXXAM_WARN("Netplay: the server {} was not found", host);
++      std::this_thread::sleep_for(std::chrono::seconds(5));
++    }
++    relay_known_ = true;
++    for (;;) {
++      if (!Wanted()) {
++        if (token_ != 0) {
++          Writer leave;
++          leave.U(kRelayMagic, 4);
++          leave.U(kLeave, 1);
++          leave.U(token_, 8);
++          SendRaw(leave, relay_);
++          token_ = 0;
++          last_welcome_ = Clock::time_point{};
++          REXXAM_INFO("Netplay: left the room");
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(50));
++        continue;
++      }
++      Writer join;
++      join.U(kRelayMagic, 4);
++      join.U(kJoin, 1);
++      join.U(token_, 8);
++      join.Raw(mac_.data(), 6);
++      join.U(kRelayVersion, 1);
++      char code[8] = {};
++      std::memcpy(code, room.data(), std::min<size_t>(room.size(), 8));
++      join.Raw(code, 8);
++      join.bytes.resize(64);
++      SendRaw(join, relay_);
++      if (token_ != 0) {  // so that everybody knows everybody, also who joined later
++        Send(Begin(kHello), kEverybody, relay_);
++      }
++      // The first answer has the token for the real join.
++      const u64 token = token_;
++      const int rest = InRoom() ? 100 : 20;
++      for (int i = 0; i < rest && token_ == token; ++i) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(50));
++      }
++    }
++  }
++
++  void HandleRelay(Reader packet, const sockaddr_in& from) {
++    const u8 type = static_cast<u8>(packet.U(1));
++    if (type == kChallenge) {
++      const u64 token = packet.U(8);
++      if (packet.good) token_ = token;
++    } else if (type == kWelcome) {
++      const u32 players = static_cast<u32>(packet.U(1));
++      last_welcome_ = Clock::now();
++      if (players != players_) {
++        players_ = players;
++        REXXAM_INFO("Netplay: in the room, {} players", players);
++      }
++    } else if (type == kRefused) {
++      const u32 reason = static_cast<u32>(packet.U(1));
++      if (reason != refused_) {
++        refused_ = reason;
++        REXXAM_WARN("Netplay: the server refused: {}", reason == 1 ? "the room is full" : reason == 2
++            ? "the server is full" : reason == 3 ? "this version is too old or too new" : "too many tries");
++      }
++    } else if (type == kPacket) {
++      HandlePlayer(packet, from);
++    }
++  }
++
++  void SendRaw(const Writer& packet, const sockaddr_in& to) const {
++    ::sendto(socket_, reinterpret_cast<const char*>(packet.bytes.data()),
++             static_cast<int>(packet.bytes.size()), 0, reinterpret_cast<const sockaddr*>(&to),
++             sizeof(to));
++  }
++
++  /** To every port of this computer and to the broadcast address of every network. */
++  void Broadcast(const Writer& packet) const {
++    if (room_) {
++      Send(packet, kEverybody, relay_);
++      return;
++    }
++    std::vector<u32> targets = {htonl(INADDR_LOOPBACK), htonl(INADDR_BROADCAST)};
++#if REX_PLATFORM_WIN32
++    ULONG size = 0;
++    GetIpAddrTable(nullptr, &size, FALSE);
++    std::vector<u8> room(size + 1024);
++    size = static_cast<ULONG>(room.size());
++    auto* table = reinterpret_cast<MIB_IPADDRTABLE*>(room.data());
++    if (GetIpAddrTable(table, &size, FALSE) == NO_ERROR) {
++      for (DWORD i = 0; i < table->dwNumEntries; ++i) {
++        const u32 address = table->table[i].dwAddr, mask = table->table[i].dwMask;
++        if (address != 0 && address != htonl(INADDR_LOOPBACK) && mask != 0) {
++          targets.push_back(address | ~mask);
++        }
++      }
++    }
++#else
++    ifaddrs* list = nullptr;
++    if (getifaddrs(&list) == 0) {
++      for (const ifaddrs* i = list; i != nullptr; i = i->ifa_next) {
++        if (i->ifa_addr != nullptr && i->ifa_addr->sa_family == AF_INET &&
++            (i->ifa_flags & IFF_BROADCAST) != 0 && i->ifa_broadaddr != nullptr) {
++          targets.push_back(reinterpret_cast<const sockaddr_in*>(i->ifa_broadaddr)->sin_addr.s_addr);
++        }
++      }
++      freeifaddrs(list);
++    }
++#endif
++    for (const u32 target : targets) {
++      for (u16 i = 0; i < kPorts; ++i) {
++        sockaddr_in to{};
++        to.sin_family = AF_INET;
++        to.sin_port = htons(static_cast<u16>(kFirstPort + i));
++        to.sin_addr.s_addr = target;
++        SendRaw(packet, to);
++      }
++    }
++  }
++
++  static void Put(Writer& packet, const Listing& listing) {
++    packet.Raw(&listing.info, sizeof(listing.info));
++    packet.U(listing.nonce, 8);
++    packet.U(listing.flags, 4);
++    for (const u32 slots : {listing.public_slots, listing.private_slots, listing.public_filled,
++                            listing.private_filled}) {
++      packet.U(slots, 1);
++    }
++    packet.U(listing.contexts.size(), 1);
++    for (const Context& context : listing.contexts) {
++      packet.U(context.id, 4);
++      packet.U(context.value, 4);
++    }
++    packet.U(listing.properties.size(), 1);
++    for (const Property& property : listing.properties) {
++      packet.U(property.id, 4);
++      packet.Raw(property.data.data(), 16);
++    }
++    packet.U(listing.qos_data.size(), 2);
++    packet.Raw(listing.qos_data.data(), listing.qos_data.size());
++  }
++
++  static Listing Take(Reader& packet) {
++    Listing listing;
++    packet.Raw(&listing.info, sizeof(listing.info));
++    listing.nonce = packet.U(8);
++    listing.flags = static_cast<u32>(packet.U(4));
++    for (u32* slots : {&listing.public_slots, &listing.private_slots, &listing.public_filled,
++                       &listing.private_filled}) {
++      *slots = static_cast<u32>(packet.U(1));
++    }
++    for (u64 i = packet.U(1); i > 0 && packet.good; --i) {
++      Context context;
++      context.id = static_cast<u32>(packet.U(4));
++      context.value = static_cast<u32>(packet.U(4));
++      listing.contexts.push_back(context);
++    }
++    for (u64 i = packet.U(1); i > 0 && packet.good; --i) {
++      Property property;
++      property.id = static_cast<u32>(packet.U(4));
++      packet.Raw(property.data.data(), 16);
++      listing.properties.push_back(property);
++    }
++    const size_t size = static_cast<size_t>(packet.U(2));
++    if (size <= packet.size) {
++      listing.qos_data.resize(size);
++      packet.Raw(listing.qos_data.data(), size);
++    } else {
++      packet.good = false;
++    }
++    return listing;
++  }
++
++  void Listen() {
++    std::vector<u8> buffer(4096);
++    for (;;) {
++      sockaddr_in from{};
++      socklen_t length = sizeof(from);
++      const auto size = ::recvfrom(socket_, reinterpret_cast<char*>(buffer.data()),
++                                   static_cast<int>(buffer.size()), 0,
++                                   reinterpret_cast<sockaddr*>(&from), &length);
++      if (size < 0) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++        continue;
++      }
++      Reader packet{buffer.data(), static_cast<size_t>(size)};
++      if (!room_) {
++        HandlePlayer(packet, from);
++      } else if (relay_known_ && from.sin_addr.s_addr == relay_.sin_addr.s_addr &&
++                 from.sin_port == relay_.sin_port && packet.U(4) == kRelayMagic) {
++        HandleRelay(packet, from);
++      }
++    }
++  }
++
++  void HandlePlayer(Reader packet, const sockaddr_in& from) {
++    if (packet.U(4) != kMagic) return;
++    const u8 type = static_cast<u8>(packet.U(1));
++    Mac mac{};
++    packet.Raw(mac.data(), 6);
++    if (packet.good && mac != mac_) {
++      Handle(type, mac, packet, from);
++    }
++  }
++
++  void Handle(u8 type, const Mac& mac, Reader packet, const sockaddr_in& from) {
++    const std::lock_guard lock(mutex_);
++    const u32 address = AddressOfMac(mac);
++    auto [peer, added] = peers_.try_emplace(address);
++    if (added) {
++      REXXAM_INFO("Netplay: console {:02X}{:02X}{:02X} seen", mac[3], mac[4], mac[5]);
++      peer->second = {mac, from};
++    } else if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
++               peer->second.endpoint.sin_addr.s_addr == from.sin_addr.s_addr) {
++      peer->second = {mac, from};
++    }
++    switch (type) {
++      case kData: {
++        Mac target{};
++        packet.Raw(target.data(), 6);
++        const u16 from_port = static_cast<u16>(packet.U(2));
++        const u16 to_port = static_cast<u16>(packet.U(2));
++        if (!packet.good || target != mac_) return;
++        for (auto& [handle, socket] : sockets_) {
++          if (socket.port == to_port && socket.queue.size() < kQueue) {
++            socket.queue.push_back({address, from_port, {packet.data, packet.data + packet.size}});
++            break;
++          }
++        }
++        break;
++      }
++      case kSearch: {
++        const u32 number = static_cast<u32>(packet.U(4));
++        const bool by_id = packet.U(1) != 0;
++        u8 id[8];
++        packet.Raw(id, 8);
++        if (!packet.good) return;
++        for (const auto& [object, session] : sessions_) {
++          if (!session.host || session.state == 4 ||
++              (by_id && std::memcmp(session.listing.info.id, id, 8) != 0)) {
++            continue;
++          }
++          Writer answer = Begin(kFound);
++          answer.U(number, 4);
++          Put(answer, Current(session));
++          if (answer.bytes.size() <= kLargest) Send(answer, mac, from);
++        }
++        break;
++      }
++      case kFound: {
++        const u32 number = static_cast<u32>(packet.U(4));
++        Listing listing = Take(packet);
++        if (!packet.good || number != search_) return;
++        for (const Listing& other : found_) {
++          if (std::memcmp(other.info.id, listing.info.id, 8) == 0) return;
++        }
++        found_.push_back(std::move(listing));
++        changed_.notify_all();
++        break;
++      }
++      case kPing: {
++        const u32 number = static_cast<u32>(packet.U(4));
++        u8 id[8];
++        packet.Raw(id, 8);
++        if (!packet.good) return;
++        Writer answer = Begin(kPong);
++        answer.U(number, 4);
++        std::vector<u8> data;
++        for (const auto& [object, session] : sessions_) {
++          if (session.host && std::memcmp(session.listing.info.id, id, 8) == 0) {
++            data = session.listing.qos_data;
++          }
++        }
++        answer.U(data.size(), 2);
++        answer.Raw(data.data(), data.size());
++        Send(answer, mac, from);
++        break;
++      }
++      case kPong: {
++        const u32 number = static_cast<u32>(packet.U(4));
++        const size_t size = static_cast<size_t>(packet.U(2));
++        if (!packet.good || size > packet.size || number != ping_) return;
++        pong_data_.assign(packet.data, packet.data + size);
++        pong_ = true;
++        changed_.notify_all();
++        break;
++      }
++      default:
++        break;
++    }
++  }
++
++  /** The listing with the slots taken now and with the title's contexts and properties. */
++  Listing Current(const Session& session) const {
++    Listing listing = session.listing;
++    listing.public_filled = listing.private_filled = 0;
++    for (const Member& member : session.members) {
++      ++(member.is_private ? listing.private_filled : listing.public_filled);
++    }
++    for (const auto& [id, value] : contexts_) listing.contexts.push_back({id, value});
++    for (const auto& [id, data] : properties_) listing.properties.push_back({id, data});
++    Property host{0x20008107, {2}};  // X_PROPERTY_GAMER_PUID, a 64 bit number
++    for (int i = 0; i < 6; ++i) host.data[static_cast<size_t>(10 + i)] = mac_[static_cast<size_t>(i)];
++    host.data[9] = 9;  // as OnlineXuid
++    listing.properties.push_back(host);
++    return listing;
++  }
++
++  bool on_ = false;
++  std::string name_;
++  Mac mac_{};
++  u32 address_ = 0;
++  u16 port_ = 0;
++  // In a room: written by its own threads before the others read them.
++  bool room_ = false;
++  std::atomic<bool> relay_known_{false};
++  sockaddr_in relay_{};
++  std::atomic<u64> token_{0};
++  std::atomic<Clock::time_point> last_welcome_{};
++  std::atomic<Clock::time_point> asked_{};  // when the game last looked for others
++  u32 players_ = 0, refused_ = 0;
++#if REX_PLATFORM_WIN32
++  SOCKET socket_ = INVALID_SOCKET;
++#else
++  int socket_ = -1;
++#endif
++
++  std::mutex mutex_;
++  std::condition_variable changed_;
++  std::map<u32, Peer> peers_;  // by address
++  std::map<u32, GuestSocket> sockets_;
++  std::map<u32, Session> sessions_;
++  std::map<u32, u32> contexts_;
++  std::map<u32, std::array<u8, 16>> properties_;
++  std::mutex asking_;  // one search or probe at a time
++  u32 search_ = 0;
++  std::vector<Listing> found_;
++  u32 ping_ = 0;
++  bool pong_ = false;
++  std::vector<u8> pong_data_;
++};
++
++}  // namespace
++
++bool IsOn() { return Net::Get().on_; }
++const std::string& PlayerName() { return Net::Get().name_; }
++
++u64 OnlineXuid() {
++  const Mac& mac = Net::Get().mac_;
++  u64 xuid = 0x0009000000000000ull;
++  for (int i = 0; i < 6; ++i) xuid |= u64{mac[static_cast<size_t>(i)]} << (8 * (5 - i));
++  return xuid;
++}
++
++void WriteOwnAddress(void* xnaddr) {
++  const Net& net = Net::Get();
++  u8* out = static_cast<u8*>(xnaddr);
++  std::memset(out, 0, 36);
++  std::memcpy(out, &net.address_, 4);
++  std::memcpy(out + 4, &net.address_, 4);
++  out[8] = static_cast<u8>(3074 >> 8);
++  out[9] = static_cast<u8>(3074 & 0xFF);
++  std::memcpy(out + 10, net.mac_.data(), 6);
++  std::memcpy(out + 16, net.mac_.data(), 6);
++}
++
++u32 AddressOf(const void* xnaddr) {
++  Mac mac{};
++  std::memcpy(mac.data(), static_cast<const u8*>(xnaddr) + 10, 6);
++  return mac == Mac{} ? 0 : AddressOfMac(mac);
++}
++
++bool WriteAddressOf(u32 address, void* xnaddr, void* session_id) {
++  Net& net = Net::Get();
++  if (session_id != nullptr) {
++    const std::lock_guard lock(net.mutex_);
++    if (!net.sessions_.empty()) {
++      std::memcpy(session_id, net.sessions_.begin()->second.listing.info.id, 8);
++    }
++  }
++  if (address == net.address_) {
++    if (xnaddr != nullptr) WriteOwnAddress(xnaddr);
++    return true;
++  }
++  const std::lock_guard lock(net.mutex_);
++  const auto peer = net.peers_.find(address);
++  if (peer == net.peers_.end()) return false;
++  if (xnaddr != nullptr) {
++    u8* out = static_cast<u8*>(xnaddr);
++    std::memset(out, 0, 36);
++    std::memcpy(out, &address, 4);
++    std::memcpy(out + 4, &address, 4);
++    out[8] = static_cast<u8>(3074 >> 8);
++    out[9] = static_cast<u8>(3074 & 0xFF);
++    std::memcpy(out + 10, peer->second.mac.data(), 6);
++    std::memcpy(out + 16, peer->second.mac.data(), 6);
++  }
++  return true;
++}
++
++void Open(u32 handle) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  net.sockets_[handle] = {};
++}
++
++void Close(u32 handle) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  net.sockets_.erase(handle);
++}
++
++bool Has(u32 handle) {
++  Net& net = Net::Get();
++  if (!net.on_) return false;
++  const std::lock_guard lock(net.mutex_);
++  return net.sockets_.contains(handle);
++}
++
++bool Bind(u32 handle, u16 port) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  const auto socket = net.sockets_.find(handle);
++  if (socket == net.sockets_.end()) return false;
++  socket->second.port = port;
++  return true;
++}
++
++int SendTo(u32 handle, const void* data, u32 size, u32 address, u16 port) {
++  Net& net = Net::Get();
++  sockaddr_in to{};
++  Mac mac{};
++  Writer packet = net.Begin(kData);
++  {
++    const std::lock_guard lock(net.mutex_);
++    const auto socket = net.sockets_.find(handle);
++    if (socket == net.sockets_.end()) return -1;
++    if (address == net.address_) {  // to itself
++      for (auto& [other, target] : net.sockets_) {
++        if (target.port == port && target.queue.size() < kQueue) {
++          const u8* from = static_cast<const u8*>(data);
++          target.queue.push_back({address, socket->second.port, {from, from + size}});
++          break;
++        }
++      }
++      return static_cast<int>(size);
++    }
++    const auto peer = net.peers_.find(address);
++    if (peer == net.peers_.end()) return static_cast<int>(size);  // lost, as on a real network
++    to = peer->second.endpoint;
++    mac = peer->second.mac;
++    packet.Raw(mac.data(), 6);
++    packet.U(socket->second.port, 2);
++    packet.U(port, 2);
++  }
++  packet.Raw(data, size);
++  net.Send(packet, mac, to);
++  return static_cast<int>(size);
++}
++
++int ReceiveFrom(u32 handle, void* data, u32 size, u32& address, u16& port) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  const auto socket = net.sockets_.find(handle);
++  if (socket == net.sockets_.end() || socket->second.queue.empty()) return -1;
++  const Datagram datagram = std::move(socket->second.queue.front());
++  socket->second.queue.pop_front();
++  const u32 count = std::min<u32>(size, static_cast<u32>(datagram.data.size()));
++  std::memcpy(data, datagram.data.data(), count);
++  address = datagram.address;
++  port = datagram.port;
++  return static_cast<int>(count);
++}
++
++void SetContext(u32 id, u32 value) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  net.contexts_[id] = value;
++}
++
++void SetProperty(u32 id, const std::array<u8, 16>& data) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  net.properties_[id] = data;
++}
++
++void CreateSession(u32 object, Session session) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  if (session.host) {
++    std::random_device random;
++    session.listing.info.id[0] = 0xAE;  // online session
++    for (int i = 1; i < 8; ++i) session.listing.info.id[i] = static_cast<u8>(random());
++    for (u8& b : session.listing.info.key) b = static_cast<u8>(random());
++    session.listing.nonce = (u64{random()} << 32) | random();
++    WriteOwnAddress(session.listing.info.host_address);
++  } else {
++    for (const Listing& listing : net.found_) {
++      if (std::memcmp(listing.info.id, session.listing.info.id, 8) == 0) {
++        session.listing.nonce = listing.nonce;
++      }
++    }
++  }
++  net.sessions_[object] = std::move(session);
++}
++
++void DeleteSession(u32 object) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  net.sessions_.erase(object);
++}
++
++Session* LockSession(u32 object) {
++  Net& net = Net::Get();
++  net.mutex_.lock();
++  const auto session = net.sessions_.find(object);
++  return session == net.sessions_.end() ? nullptr : &session->second;
++}
++
++void UnlockSession() { Net::Get().mutex_.unlock(); }
++
++void SetQosData(const u8* session_id, std::vector<u8> data) {
++  Net& net = Net::Get();
++  const std::lock_guard lock(net.mutex_);
++  for (auto& [object, session] : net.sessions_) {
++    if (std::memcmp(session.listing.info.id, session_id, 8) == 0) {
++      session.listing.qos_data = std::move(data);
++      return;
++    }
++  }
++}
++
++std::vector<Listing> Search(const u8* session_id, u32 most, const std::vector<Context>& contexts,
++                            const std::vector<Property>& properties) {
++  Net& net = Net::Get();
++  const std::lock_guard asking(net.asking_);
++  net.Enter();
++  static std::atomic<u32> last{1};
++  Writer packet = net.Begin(kSearch);
++  std::unique_lock lock(net.mutex_);
++  net.search_ = last++;
++  net.found_.clear();
++  packet.U(net.search_, 4);
++  packet.U(session_id != nullptr, 1);
++  const u8 none[8] = {};
++  packet.Raw(session_id != nullptr ? session_id : none, 8);
++  for (int round = 0; round < 3; ++round) {  // a broadcast can get lost in Wi-Fi
++    lock.unlock();
++    net.Broadcast(packet);
++    lock.lock();
++    const auto done = [&] { return session_id != nullptr && !net.found_.empty(); };
++    if (net.changed_.wait_for(lock, std::chrono::milliseconds(net.room_ ? 500 : 200), done)) break;
++  }
++  std::vector<Listing> result;
++  for (const Listing& listing : net.found_) {
++    if (session_id == nullptr) {
++      const auto no_context = std::ranges::find_if(contexts, [&](const Context& wanted) {
++        return std::ranges::any_of(listing.contexts, [&](const Context& own) {
++          return own.id == wanted.id && own.value != wanted.value;
++        });
++      });
++      const auto no_property = std::ranges::find_if(properties, [&](const Property& wanted) {
++        return std::ranges::any_of(listing.properties, [&](const Property& own) {
++          // the type and the value: the bytes between them are padding
++          return own.id == wanted.id && std::memcmp(&own.data[8], &wanted.data[8], 4) != 0;
++        });
++      });
++      if (no_context != contexts.end() || no_property != properties.end()) {
++        REXXAM_INFO("Netplay: a session does not fit, {} {:08X}",
++                    no_context != contexts.end() ? "context" : "property",
++                    no_context != contexts.end() ? no_context->id : no_property->id);
++        continue;
++      }
++    }
++    if (result.size() < most) result.push_back(listing);
++  }
++  REXXAM_INFO("Netplay: search {}, {} answers, {} fit", session_id ? "by ID" : "all",
++              net.found_.size(), result.size());
++  return result;
++}
++
++int Probe(const void* xnaddr, const u8* session_id, std::vector<u8>* data) {
++  Net& net = Net::Get();
++  const std::lock_guard asking(net.asking_);
++  std::unique_lock lock(net.mutex_);
++  const auto peer = net.peers_.find(AddressOf(xnaddr));
++  if (peer == net.peers_.end()) return -1;
++  const sockaddr_in to = peer->second.endpoint;
++  const Mac mac = peer->second.mac;
++  net.pong_ = false;
++  Writer packet = net.Begin(kPing);
++  packet.U(++net.ping_, 4);
++  const u8 none[8] = {};
++  packet.Raw(session_id != nullptr ? session_id : none, 8);
++  for (int round = 0; round < 4; ++round) {
++    const auto start = Clock::now();
++    net.Send(packet, mac, to);
++    if (net.changed_.wait_for(lock, std::chrono::milliseconds(net.room_ ? 600 : 250), [&] { return net.pong_; })) {
++      if (data != nullptr) *data = net.pong_data_;
++      return static_cast<int>(
++          std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
++    }
++  }
++  return -1;
++}
++
++}  // namespace rex::xam::netplay
+diff --git a/src/xam/netplay.h b/src/xam/netplay.h
+new file mode 100644
+index 0000000..a95eb02
+--- /dev/null
++++ b/src/xam/netplay.h
+@@ -0,0 +1,119 @@
++/**
++ * @file        xam/netplay.h
++ *
++ * Peer to peer sessions without Xbox LIVE. Every datagram of the title travels in one host UDP
++ * socket, which also finds hosts in the local network. A console is known by its MAC address and by
++ * an address derived from it, never by the address of its host, so that a relay can be added later.
++ *
++ * Off unless the environment variable REX_NETPLAY holds a player name.
++ *
++ * @license     BSD 3-Clause License
++ */
++
++#pragma once
++
++#include <array>
++#include <string>
++#include <vector>
++
++#include <rex/types.h>
++
++namespace rex::xam::netplay {
++
++using Mac = std::array<u8, 6>;
++
++/** Guest layouts of a session, in guest byte order. */
++struct SessionInfo {
++  u8 id[8];
++  u8 host_address[36];  // XNADDR
++  u8 key[16];
++};
++static_assert(sizeof(SessionInfo) == 60);
++
++struct Property {
++  u32 id = 0;
++  std::array<u8, 16> data{};  // XUSER_DATA in guest byte order
++};
++
++struct Context {
++  u32 id = 0;
++  u32 value = 0;
++};
++
++/** What a host tells others about its session. */
++struct Listing {
++  SessionInfo info{};
++  u64 nonce = 0;
++  u32 flags = 0;
++  u32 public_slots = 0, private_slots = 0;
++  u32 public_filled = 0, private_filled = 0;
++  std::vector<Context> contexts;
++  std::vector<Property> properties;
++  std::vector<u8> qos_data;
++};
++
++struct Member {
++  u64 xuid = 0;
++  u32 user_index = 0xFE;  // XUSER_INDEX_NONE of a remote player
++  bool is_private = false;
++};
++
++struct Session {
++  Listing listing;
++  bool host = false;
++  u32 state = 0;  // XSESSION_STATE: 0 lobby, 1 registration, 2 in game, 3 reporting, 4 deleted
++  std::vector<Member> members;
++};
++
++/** True when netplay is on. The first call reads the environment and opens the socket. */
++bool IsOn();
++
++const std::string& PlayerName();
++u64 OnlineXuid();
++
++/** Writes the XNADDR (36 bytes) of this console. */
++void WriteOwnAddress(void* xnaddr);
++/** The address, in network byte order, of a console. Learns nothing about its host. */
++u32 AddressOf(const void* xnaddr);
++/** Writes the XNADDR and the session of a known address. False when it is unknown. */
++bool WriteAddressOf(u32 address, void* xnaddr, void* session_id);
++
++/** Datagram sockets of the title by handle. */
++void Open(u32 handle);
++void Close(u32 handle);
++bool Has(u32 handle);
++bool Bind(u32 handle, u16 port);
++int SendTo(u32 handle, const void* data, u32 size, u32 address, u16 port);
++/** Returns the size, or -1 when nothing waits. */
++int ReceiveFrom(u32 handle, void* data, u32 size, u32& address, u16& port);
++
++void SetContext(u32 id, u32 value);
++void SetProperty(u32 id, const std::array<u8, 16>& data);
++
++/** Runs `use` with the session of a guest object under the lock. False when there is none. */
++void CreateSession(u32 object, Session session);
++void DeleteSession(u32 object);
++template <typename T>
++bool WithSession(u32 object, T&& use);
++Session* LockSession(u32 object);
++void UnlockSession();
++
++void SetQosData(const u8* session_id, std::vector<u8> data);
++
++/** Asks the network and waits. `session_id` null finds every session that fits the filters. */
++std::vector<Listing> Search(const u8* session_id, u32 most, const std::vector<Context>& contexts,
++                            const std::vector<Property>& properties);
++/** Round trip in ms, or -1 when the console does not answer. Fills its QoS data. */
++int Probe(const void* xnaddr, const u8* session_id, std::vector<u8>* data);
++
++template <typename T>
++bool WithSession(u32 object, T&& use) {
++  Session* session = LockSession(object);
++  if (session != nullptr) {
++    use(*session);
++  }
++  UnlockSession();
++  return session != nullptr;
++}
++
++}  // namespace rex::xam::netplay
 diff --git a/src/xam/xam_info.cpp b/src/xam/xam_info.cpp
-index 50eaab1..8f79eef 100644
+index 50eaab1..1f45abe 100644
 --- a/src/xam/xam_info.cpp
 +++ b/src/xam/xam_info.cpp
-@@ -188,6 +188,24 @@ u32 XamBuildXamResourceLocator_entry(MappedWString filename, MappedVoid buffer_p
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include "xam/netplay.h"
+ #include "xam/xam_state.h"
+ #include <rex/kernel/object/module_object.h>
+ #include <rex/kernel/title_runtime.h>
+@@ -188,7 +189,28 @@ u32 XamBuildXamResourceLocator_entry(MappedWString filename, MappedVoid buffer_p
    return BuildResourceLocator(0, u"xam", HostText(filename), buffer_ptr, buffer_count);
  }
  
@@ -9781,9 +11614,13 @@ index 50eaab1..8f79eef 100644
 +}
 +
  u32 XamGetSystemVersion_entry() {
++  if (netplay::IsOn()) {
++    return 0x20449700;  // 2.0.17559.0: titles only ask for session details from 2.0.3305 on
++  }
    return 0;
  }
-@@ -503,6 +521,11 @@ REX_XAM_BODY(__imp__XamBuildSharedSystemResourceLocator,
+ 
+@@ -503,6 +525,11 @@ REX_XAM_BODY(__imp__XamBuildSharedSystemResourceLocator,
  REX_XAM_BODY(__imp__XamBuildLegacySystemResourceLocator,
               rex::xam::XamBuildLegacySystemResourceLocator_entry)
  REX_XAM_BODY(__imp__XamBuildXamResourceLocator, rex::xam::XamBuildXamResourceLocator_entry)
@@ -9795,6 +11632,298 @@ index 50eaab1..8f79eef 100644
  REX_XAM_BODY(__imp__XamGetSystemVersion, rex::xam::XamGetSystemVersion_entry)
  REX_XAM_BODY(__imp__XCustomRegisterDynamicActions, rex::xam::XCustomRegisterDynamicActions_entry)
  REX_XAM_BODY(__imp__XGetAVPack, rex::xam::XGetAVPack_entry)
+diff --git a/src/xam/xam_net.cpp b/src/xam/xam_net.cpp
+index 1fca837..e5d76b1 100644
+--- a/src/xam/xam_net.cpp
++++ b/src/xam/xam_net.cpp
+@@ -39,6 +39,7 @@
+ #include <rex/kernel/types/status.h>
+ #include <rex/kernel/heap.h>
+ #include "xam/argument_check.h"
++#include "xam/netplay.h"
+ #include "xam/stub_log.h"
+ #include "xam/xam_bodies.h"
+ #include "xam/xam_state.h"
+@@ -303,6 +304,17 @@ u32 NetDll_WSAStartup_entry([[maybe_unused]] u32 caller, u16 version,
+   return ret;
+ }
+ 
++/** The forms with the version of the network library, which newer consoles add. */
++u32 NetDll_XNetStartupEx_entry(u32 caller, GuestPtrT<XNetStartupParams> params,
++                               [[maybe_unused]] u32 version) {
++  return NetDll_XNetStartup_entry(caller, params);
++}
++
++u32 NetDll_WSAStartupEx_entry(u32 caller, u16 version, GuestPtrT<X_WSADATA> data_ptr,
++                              [[maybe_unused]] u32 library_version) {
++  return NetDll_WSAStartup_entry(caller, version, data_ptr);
++}
++
+ u32 NetDll_WSACleanup_entry([[maybe_unused]] u32 caller) {
+   return 0;
+ }
+@@ -621,6 +633,12 @@ struct XnAddrStatus {
+ };
+ 
+ u32 NetDll_XNetGetTitleXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADDR> addr_ptr) {
++  if (netplay::IsOn()) {
++    netplay::WriteOwnAddress(addr_ptr.GetHostPtr());
++    return XnAddrStatus::kXNetGetXNAddrEthernet | XnAddrStatus::kXNetGetXNAddrDHCP |
++           XnAddrStatus::kXNetGetXNAddrGateway | XnAddrStatus::kXNetGetXNAddrDNS |
++           XnAddrStatus::kXNetGetXNAddrOnline;
++  }
+   addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
+   addr_ptr->inaOnline.s_addr = 0;
+   addr_ptr->wPortOnline = 0;
+@@ -640,8 +658,13 @@ u32 NetDll_XNetGetDebugXnAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+ }
+ 
+ u32 NetDll_XNetXnAddrToMachineId_entry([[maybe_unused]] u32 caller,
+-                                       [[maybe_unused]] GuestPtrT<XNADDR> addr_ptr,
+-                                       [[maybe_unused]] MappedU32 id_ptr) {
++                                       GuestPtrT<XNADDR> addr_ptr, MappedVoid id_ptr) {
++  if (netplay::IsOn() && addr_ptr && id_ptr) {
++    u8 id[8] = {0xFA, 0};
++    std::memcpy(id + 2, addr_ptr->abEnet, 6);
++    std::memcpy(id_ptr.GetHostPtr(), id, 8);
++    return 0;
++  }
+   // Non zero means the title is not signed in to Live.
+   return 1;
+ }
+@@ -657,6 +680,11 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+     return 1;
+   }
+   u32 addr = 0;
++  if (netplay::IsOn()) {
++    addr = netplay::AddressOf(xn_addr.GetHostPtr());
++    std::memcpy(in_addr.GetHostPtr(), &addr, sizeof(addr));
++    return addr ? 0 : 1;
++  }
+   std::memcpy(&addr, &xn_addr->inaOnline, sizeof(addr));
+   if (!addr) {
+     std::memcpy(&addr, &xn_addr->ina, sizeof(addr));
+@@ -666,9 +694,14 @@ u32 NetDll_XNetXnAddrToInAddr_entry([[maybe_unused]] u32 caller, GuestPtrT<XNADD
+ }
+ 
+ u32 NetDll_XNetInAddrToXnAddr_entry([[maybe_unused]] u32 caller,
+-                                    [[maybe_unused]] MappedVoid in_addr,
+-                                    [[maybe_unused]] GuestPtrT<XNADDR> xn_addr,
+-                                    [[maybe_unused]] MappedVoid xid) {
++                                    u32 in_addr, GuestPtrT<XNADDR> xn_addr, MappedVoid xid) {
++  if (netplay::IsOn()) {
++    // IN_ADDR is a structure of 4 bytes and travels in the register, in guest byte order.
++    return netplay::WriteAddressOf(std::byteswap(in_addr), xn_addr ? xn_addr.GetHostPtr() : nullptr,
++                                   xid ? xid.GetHostPtr() : nullptr)
++               ? 0
++               : 1;
++  }
+   return 1;
+ }
+ 
+@@ -738,12 +771,91 @@ u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qo
+   return 0;
+ }
+ 
+-u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedVoid id,
+-                               [[maybe_unused]] MappedVoid data, [[maybe_unused]] u32 data_size,
+-                               [[maybe_unused]] u32 r7, [[maybe_unused]] u32 flags) {
++u32 NetDll_XNetQosListen_entry([[maybe_unused]] u32 caller, MappedVoid id, MappedVoid data,
++                               u32 data_size, [[maybe_unused]] u32 r7, u32 flags) {
++  if (netplay::IsOn()) {
++    constexpr u32 kSetData = 4;
++    if (id && data && (flags & kSetData) != 0 && data_size <= 1024) {
++      const u8* bytes = static_cast<const u8*>(static_cast<void*>(data.GetHostPtr()));
++      netplay::SetQosData(static_cast<const u8*>(static_cast<void*>(id.GetHostPtr())),
++                          {bytes, bytes + data_size});
++    }
++    return 0;
++  }
+   return kernel::X_ERROR_FUNCTION_FAILED;
+ }
+ 
++/**
++ * XNetQosLookup. Every console is asked at once here, so that the result is complete when it returns.
++ */
++u32 NetDll_XNetQosLookup_entry([[maybe_unused]] u32 caller, u32 consoles, MappedU32 addresses,
++                               MappedU32 sessions, [[maybe_unused]] MappedU32 keys, u32 gateways,
++                               [[maybe_unused]] u32 gateway_ptr, [[maybe_unused]] u32 services,
++                               [[maybe_unused]] u32 probes, [[maybe_unused]] u32 bits_per_second,
++                               [[maybe_unused]] u32 flags, u32 event_handle, MappedU32 qos_out) {
++  if (!netplay::IsOn() || !qos_out) {
++    return 0x2726;  // WSAEINVAL
++  }
++  const u32 count = consoles + gateways;
++  u8* const base = CurrentTitle().membase.TranslateVirtual(0);
++  const auto pointer = [&](MappedU32 list, u32 index) -> u32 {
++    be_u32 value;
++    std::memcpy(&value, base + list.GetGuestAddress() + index * 4, 4);
++    return value;
++  };
++  constexpr u32 kDataRoom = 1024;
++  const u32 info_size = static_cast<u32>(sizeof(XNQOS) + sizeof(XNQOSINFO) * count);
++  const u32 qos_guest = CurrentTitle().heap.SystemHeapAlloc(info_size + kDataRoom * consoles);
++  auto* qos = CurrentTitle().membase.TranslateVirtual<XNQOS*>(qos_guest);
++  std::memset(static_cast<void*>(qos), 0, info_size);
++  qos->count = count;
++  qos->count_pending = 0;
++  for (u32 i = 0; i < count; ++i) {
++    XNQOSINFO& info = qos->info[i];
++    info.flags = 1;  // complete
++    if (i >= consoles) {
++      continue;
++    }
++    std::vector<u8> data;
++    const u32 session = sessions ? pointer(sessions, i) : 0;
++    const int ms = netplay::Probe(base + pointer(addresses, i), session ? base + session : nullptr,
++                                  &data);
++    if (ms < 0) {
++      continue;
++    }
++    info.flags = 1 | 2;  // the console answered
++    info.xmit_count = 4;
++    info.recv_count = 4;
++    info.rtt_min_in_msecs = static_cast<u16>(std::max(ms, 1));
++    info.rtt_med_in_msecs = static_cast<u16>(std::max(ms, 1));
++    info.up_bits_per_sec = 10'000'000;
++    info.down_bits_per_sec = 10'000'000;
++    if (!data.empty() && data.size() <= kDataRoom) {
++      const u32 data_guest = qos_guest + info_size + kDataRoom * i;
++      std::memcpy(base + data_guest, data.data(), data.size());
++      info.data_len = static_cast<u16>(data.size());
++      info.data_ptr = data_guest;
++      info.flags = 1 | 2 | 4;  // with data
++    }
++  }
++  *qos_out = qos_guest;
++  if (event_handle) {
++    (void)SetGuestEvent(event_handle);
++  }
++  return 0;
++}
++
++u32 NetDll_XnpLogonGetStatus_entry([[maybe_unused]] u32 caller, MappedVoid gateway,
++                                   MappedU32 reason) {
++  if (gateway) {
++    std::memset(gateway.GetHostPtr(), 0, 20);
++  }
++  if (reason) {
++    *reason = 0;
++  }
++  return netplay::IsOn() ? 6 : 0;  // connected, idle
++}
++
+ u32 NetDll_inet_addr_entry(MappedString addr_ptr) {
+   if (!addr_ptr) {
+     return -1;
+@@ -787,6 +899,9 @@ u32 NetDll_socket_entry([[maybe_unused]] u32 caller, u32 af, u32 type, u32 proto
+     CurrentThread().SetLastError(error);
+     return -1;
+   }
++  if (netplay::IsOn() && type == kXSockDgram) {
++    netplay::Open(*added);
++  }
+ 
+   return *added;
+ }
+@@ -797,6 +912,9 @@ u32 NetDll_closesocket_entry([[maybe_unused]] u32 caller, u32 socket_handle) {
+     return -1;
+   }
+ 
++  if (netplay::IsOn()) {
++    netplay::Close(socket_handle);
++  }
+   socket->CancelReceive();
+   if (!socket->Cancel() || !CurrentTitle().objects.Close(socket_handle)) {
+     CurrentThread().SetLastError(kWSAENOTSOCK);
+@@ -877,6 +995,11 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
+     return -1;
+   }
+ 
++  if (name && netplay::Has(socket_handle)) {
++    netplay::Bind(socket_handle, name->sin_port);
++    return 0;
++  }
++
+   N_XSOCKADDR_IN native_name(name);
+ 
+   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
+@@ -1153,6 +1276,26 @@ u32 NetDll_recvfrom_entry([[maybe_unused]] u32 caller, u32 socket_handle, Mapped
+     return -1;
+   }
+ 
++  if (netplay::Has(socket_handle)) {
++    u32 address = 0;
++    u16 port = 0;
++    const int count = netplay::ReceiveFrom(socket_handle, buf_ptr.GetHostPtr(), buf_len, address, port);
++    if (count < 0) {
++      CurrentThread().SetLastError(kWSAEWOULDBLOCK);
++      return -1;
++    }
++    if (from_ptr) {
++      from_ptr->sin_family = static_cast<u16>(kXAFInet);
++      from_ptr->sin_port = port;
++      std::memcpy(&from_ptr->sin_addr, &address, sizeof(address));
++      std::memset(from_ptr->x_sin_zero, 0, sizeof(from_ptr->x_sin_zero));
++    }
++    if (fromlen_ptr) {
++      *fromlen_ptr = static_cast<u32>(sizeof(XSOCKADDR_IN));
++    }
++    return count;
++  }
++
+   N_XSOCKADDR_IN native_from;
+   if (from_ptr) {
+     native_from = *from_ptr;
+@@ -1209,6 +1352,12 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
+     return -1;
+   }
+ 
++  if (to_ptr && netplay::Has(socket_handle)) {
++    u32 address = 0;
++    std::memcpy(&address, &to_ptr->sin_addr, sizeof(address));
++    return netplay::SendTo(socket_handle, buf_ptr.GetHostPtr(), buf_len, address, to_ptr->sin_port);
++  }
++
+   N_XSOCKADDR_IN native_to(to_ptr);
+   const int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
+   if (ret == -1) {
+@@ -1232,8 +1381,12 @@ void NetDll_WSASetLastError_entry(u32 error_code) {
+ }  // namespace rex
+ 
+ REX_XAM_BODY(__imp__NetDll_XNetStartup, rex::xam::NetDll_XNetStartup_entry)
++REX_XAM_BODY(__imp__NetDll_XNetStartupEx, rex::xam::NetDll_XNetStartupEx_entry)
++REX_XAM_BODY(__imp__NetDll_WSAStartupEx, rex::xam::NetDll_WSAStartupEx_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetCleanup, rex::xam::NetDll_XNetCleanup_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetGetOpt, rex::xam::NetDll_XNetGetOpt_entry)
++REX_XAM_BODY(__imp__NetDll_XNetQosLookup, rex::xam::NetDll_XNetQosLookup_entry)
++REX_XAM_BODY(__imp__NetDll_XnpLogonGetStatus, rex::xam::NetDll_XnpLogonGetStatus_entry)
+ REX_XAM_BODY(__imp__NetDll_XNetRandom, rex::xam::NetDll_XNetRandom_entry)
+ REX_XAM_BODY(__imp__NetDll_WSAStartup, rex::xam::NetDll_WSAStartup_entry)
+ REX_XAM_BODY(__imp__NetDll_WSACleanup, rex::xam::NetDll_WSACleanup_entry)
+diff --git a/src/xam/xam_notify.cpp b/src/xam/xam_notify.cpp
+index 1692270..cb3a996 100644
+--- a/src/xam/xam_notify.cpp
++++ b/src/xam/xam_notify.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include "xam/netplay.h"
+ #include "xam/xam_state.h"
+ #include "xam/xam_ui.h"
+ #include <rex/logging/log_category.h>
+@@ -43,6 +44,10 @@ u32 XamNotifyCreateListener(u64 mask, u32 is_system, u32 max_version) {
+   REXXAM_DEBUG(
+       "XamNotifyCreateListener(mask={:#018x}, is_system={}, max_version={}) -> handle={:08X}", mask,
+       is_system, max_version, handle);
++  if (netplay::IsOn()) {
++    CurrentTitle().notifier.BroadcastNotification(0x02000001, 0x001510F0);  // connected to LIVE
++    CurrentTitle().notifier.BroadcastNotification(0x02000003, 1);           // with a network link
++  }
+ 
+   return handle;
+ }
 diff --git a/src/xam/xam_ui.cpp b/src/xam/xam_ui.cpp
 index ccb10f2..99a908a 100644
 --- a/src/xam/xam_ui.cpp
@@ -9809,3 +11938,90 @@ index ccb10f2..99a908a 100644
      auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
        *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
        return kernel::X_ERROR_SUCCESS;
+diff --git a/src/xam/xam_user.cpp b/src/xam/xam_user.cpp
+index 9da1adb..9b2c9bf 100644
+--- a/src/xam/xam_user.cpp
++++ b/src/xam/xam_user.cpp
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include "xam/netplay.h"
+ #include "xam/xam_state.h"
+ #include <cstring>
+ 
+@@ -43,6 +44,10 @@ namespace xam {
+ using namespace rex::kernel;
+ 
+ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
++  if (static u32 seen = 0; netplay::IsOn() && (seen & (1u << (type_mask & 7))) == 0) {
++    seen |= 1u << (type_mask & 7);
++    REXXAM_INFO("XamUserGetXUID with types {}", type_mask);
++  }
+   REX_ASSERT(type_mask == 1 || type_mask == 2 || type_mask == 3 || type_mask == 4 ||
+              type_mask == 7);
+   if (!xuid_ptr) {
+@@ -55,7 +60,9 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, MappedU64 xuid_ptr) {
+       auto& user_profile = CurrentXAM().GetUserProfile();
+       auto type = user_profile.GetType() & type_mask;
+       if (type & (1 | 2 | 4)) {
+-        xuid = user_profile.GetXUID();
++        // 1 is the offline XUID, which the saved games carry.
++        xuid = netplay::IsOn() && (type_mask & 6) != 0 ? netplay::OnlineXuid()
++                                                       : user_profile.GetXUID();
+         result = kernel::X_E_SUCCESS;
+       }
+     }
+@@ -71,7 +78,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
+   if (user_index < 4) {
+     if (user_index == 0) {
+       auto& user_profile = CurrentXAM().GetUserProfile();
+-      signin_state = user_profile.GetSigninState();
++      signin_state = netplay::IsOn() ? 2 : user_profile.GetSigninState();  // 2: with LIVE
+     }
+   }
+   return signin_state;
+@@ -87,7 +94,7 @@ struct X_USER_SIGNIN_INFO {
+ };
+ REX_STATIC_ASSERT_SIZE(X_USER_SIGNIN_INFO, 40);
+ 
+-i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
++i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags,
+                                GuestPtrT<X_USER_SIGNIN_INFO> info) {
+   if (!info) {
+     return static_cast<i32>(kernel::X_E_INVALIDARG);
+@@ -100,8 +107,14 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, [[maybe_unused]] u32 flags,
+ 
+   auto& user_profile = CurrentXAM().GetUserProfile();
+   info->xuid = user_profile.GetXUID();
+-  info->signin_state = user_profile.GetSigninState();
+-  rex::string::CopyTruncating(info->name, user_profile.GetName(), rex::CountOf(info->name));
++  info->signin_state = netplay::IsOn() ? 2 : user_profile.GetSigninState();
++  if (netplay::IsOn()) {
++    info->unk08 = 1;  // the profile may use LIVE
++    if ((flags & 2) == 0) {  // 2 asks for the offline XUID
++      info->xuid = netplay::OnlineXuid();
++    }
++  }
++  rex::string::CopyTruncating(info->name, netplay::IsOn() ? netplay::PlayerName() : user_profile.GetName(), rex::CountOf(info->name));
+   return kernel::X_E_SUCCESS;
+ }
+ 
+@@ -115,7 +128,7 @@ u32 XamUserGetName_entry(u32 user_index, MappedString buffer, u32 buffer_len) {
+   }
+ 
+   auto& user_profile = CurrentXAM().GetUserProfile();
+-  const auto& user_name = user_profile.GetName();
++  const auto& user_name = netplay::IsOn() ? netplay::PlayerName() : user_profile.GetName();
+   rex::string::CopyTruncating(buffer, user_name, std::min(buffer_len, static_cast<u32>(16)));
+   return kernel::X_E_SUCCESS;
+ }
+@@ -338,7 +351,7 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, [[maybe_unused]] u32 mask, Mappe
+     }
+   }
+ 
+-  *out_value = 0;
++  *out_value = netplay::IsOn() ? 1 : 0;
+   return kernel::X_ERROR_SUCCESS;
+ }
+ 

@@ -202,6 +202,18 @@ REX_HOOK_RAW(sub_82C2D578) {
   __imp__sub_82C2D578(ctx, base);
 }
 
+// Start ends both logos, but what comes before them has to stay: the save notice, and a legal text
+// that Start does not end anyway. The game's count of what is on the screen tells them apart: 9 with
+// KONAMI, 8 with Kojima Productions, 48 with the animation that leads to the title screen.
+static void SkipLogos(u8* base) {
+  static bool starting = std::getenv("SKIP_LOGOS") != nullptr;
+  if (starting) {
+    const u32 count = REX_LOAD_U32(0x8341BE9C);
+    starting = count < 40;
+    pad::TapStart(count == 8 || count == 9);
+  }
+}
+
 // XInputGetState. For the D-pad as a stealth walk: LB and RB choose items with it, LT zooms.
 REX_EXTERN(__imp__sub_82F44D00);
 REX_HOOK_RAW(sub_82F44D00) {
@@ -211,6 +223,7 @@ REX_HOOK_RAW(sub_82F44D00) {
   }
   __imp__sub_82F44D00(ctx, base);
   if (user == 0 && ctx.r3.u32 == 0) {
+    SkipLogos(base);
     pad::Apply(base + state, 19500, 0x300, true, false);
   }
 }
@@ -240,3 +253,81 @@ REX_HOOK_RAW(sub_82D71B58) {
   }
   __imp__sub_82D71B58(ctx, base);
 }
+
+#ifdef MGS2_AUDIO_DUMP  // test build: drives the game's own sessions from a file, "create", "search", "join <n>"
+REX_EXTERN(__imp__sub_82550738);
+REX_EXTERN(__imp__sub_82551B70);
+REX_EXTERN(__imp__sub_82551B90);
+REX_EXTERN(__imp__sub_82551BD0);
+REX_EXTERN(__imp__sub_82552040);
+REX_EXTERN(__imp__sub_82551860);
+REX_EXTERN(__imp__sub_82552080);
+REX_EXTERN(__imp__sub_82551CE8);
+REX_HOOK_RAW(sub_82550738) {
+  __imp__sub_82550738(ctx, base);
+  static const char* path = std::getenv("NET_TEST");
+  if (path == nullptr) return;
+  const auto word = [&](u32 a) { return __builtin_bswap32(*reinterpret_cast<u32*>(base + a)); };
+  const auto put = [&](u32 a, u32 v) { *reinterpret_cast<u32*>(base + a) = __builtin_bswap32(v); };
+  const u32 net = word(0x83B1D130);
+  if (net == 0) return;
+  static u32 before = ~0u;
+  static bool joined = false, driven = false;
+  const u32 state = word(net + 0x86B14);
+  if (state != before) {
+    std::fprintf(stderr, "NETTEST state %u -> %u, members %u, error %u\n", before, state, *(base + net + 0x33D),
+                 word(net + 0x86B1C));
+    before = state;
+  }
+  const auto saved = ctx;
+  ctx.r1.u64 -= 0x400;
+  const u32 data = ctx.r1.u32 + 0x200;
+  std::memset(base + data, 0, 0x40);
+  ctx.r3.u64 = data;
+  if (FILE* file = std::fopen(path, "r")) {
+    char what[16] = "";
+    int n = 0;
+    std::fscanf(file, "%15s %d", what, &n);
+    std::fclose(file);
+    std::remove(path);
+    const std::string_view order = what;
+    driven = true;
+    if (order == "start") {
+      __imp__sub_82551860(ctx, base);  // the first word of data is the user index
+    } else if (order == "create") {
+      put(data + 8, 4);  // slots
+      put(data + 0x18, 8);
+      __imp__sub_82551B70(ctx, base);
+    } else if (order == "search") {
+      ctx.r4.u64 = data + 4;  // mode, type and no filters
+      ctx.r5.u64 = data + 8;
+      put(net + 0x1D4, 8);
+      put(net + 0x1D8, 2);
+      base[net + 0x1DC] = 0;
+      __imp__sub_82551CE8(ctx, base);
+    } else if (order == "join") {
+      const u32 found = word(net + 0x28C);
+      if (found != 0 && word(found) > static_cast<u32>(n)) {
+        const u32 result = word(found + 4) + static_cast<u32>(n) * 0x5C;
+        // the host's MAC address, from the property the join compares
+        const u32 properties = word(result + 0x54);
+        for (u32 i = 0; i < word(result + 0x4C); ++i) {
+          if (word(properties + i * 24) == 0x2000001B) {
+            for (u32 b = 0; b < 6; ++b) base[data + b] = base[properties + i * 24 + 23 - b];
+          }
+        }
+        __imp__sub_82551BD0(ctx, base);
+        joined = true;
+      } else {
+        ctx.r3.u64 = 99;
+      }
+    }
+    std::fprintf(stderr, "NETTEST %s %d gives %u\n", what, n, ctx.r3.u32);
+  } else if (driven && (state == 8 || state == 11 || (joined && state == 21))) {
+    static int frame = 0;
+    if (++frame % 4 == 0 && joined) __imp__sub_82552080(ctx, base);
+    if (frame % 4 == 0 && !joined) __imp__sub_82552040(ctx, base);  // the steps that wait for the menu
+  }
+  ctx = saved;
+}
+#endif

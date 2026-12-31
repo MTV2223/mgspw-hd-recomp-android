@@ -155,6 +155,7 @@ public class BuildService extends Service {
       }
       ours = true;
       Options.of(this).edit().putString(Options.PARTIAL, copy.toString()).commit();
+      Art.fromDisc(this);  // the copy does not have it
       DiscTrimmer made = new DiscTrimmer(image.getChannel(), Game.of(this).trim);
       MAIN.post(() -> trimmer = made);
       StructStatVfs room = Os.fstatvfs(to.getFileDescriptor());

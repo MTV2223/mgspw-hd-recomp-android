@@ -3,7 +3,8 @@
   "gyro": true, "stealth_pad": true,
   "disc": "Supported: MGS HD Collection disc 2, title 4B4E083C, version 0.0.0.9.",
   "trim": {"needed": ["default.xex", "ms0", "shader"], "leave_out": ["$systemupdate"]},
-  "half_rate": true, "default_picture": 0,
+  "half_rate": true, "online": true,
+  "server_list": "https://raw.githubusercontent.com/MTV2223/mgspw-hd-recomp-android/main/server/address.txt", "server": "107.170.39.230 31370", "default_picture": 0,
   "pictures": [
     {"name": "1080p"},
     {"name": "900p", "size": 40, "sharp": true},
@@ -11,7 +12,14 @@
     {"name": "720p", "size": 32, "height": 720},
     {"name": "540p, sharpened to 720p", "size": 24, "height": 720, "sharp": true}
   ],
+  "art": {"disc": "METAL GEAR SOLID PEACE WALKER", "icon": [240, 0, 720], "focus": [590, 360, 900]},
   "news": [
+    {"version": "0.14", "changes": [
+      "Multiplayer: Versus Ops on the same Wi-Fi, or over the internet: public matches, or private ones with a room code. See Online play here",
+      "Game art on this screen, read from your own disc",
+      "Home screen icon: puts an icon with that picture on your home screen",
+      "Skip intro logos: goes straight to the title animation. The save notice and the legal text stay"
+    ]},
     {"version": "0.9", "changes": [
       "Works on Android 11 and 12 too",
       "Frame rate: 60 or 30 FPS at the same game speed, here and in the Back menu. 30 is for slower devices and longer battery life",

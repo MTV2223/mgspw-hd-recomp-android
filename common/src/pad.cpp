@@ -13,6 +13,7 @@ std::atomic<uint32_t> g_touch{0};
 /** Their sticks: left x, left y, right x, right y, 16 bits each from the low end. */
 std::atomic<uint64_t> g_touch_sticks{0};
 std::atomic<std::chrono::steady_clock::time_point> g_in_play{};
+std::atomic<bool> g_tap_start{false};
 
 // The state, big endian: packet (32 bits), buttons (16), triggers (2 x 8), sticks (4 x 16).
 int Get(const uint8_t* at) {
@@ -36,7 +37,7 @@ static void Test(uint8_t* state) {
     }
     std::fclose(file);
   }
-  if (FILE* file = std::fopen("/tmp/pad.txt", "r")) {  // buttons(hex) lt rt lx ly rx ry
+  if (FILE* file = std::fopen(std::getenv("PAD_FILE") ? std::getenv("PAD_FILE") : "/tmp/pad.txt", "r")) {  // buttons(hex) lt rt lx ly rx ry
     unsigned buttons = 0;
     int v[6] = {};
     if (std::fscanf(file, "%x %d %d %d %d %d %d", &buttons, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 7) {
@@ -77,6 +78,10 @@ void pad::Touch(uint32_t buttons, uint32_t left, uint32_t right) {
   g_touch_sticks.store(uint64_t{right} << 32 | left, std::memory_order_relaxed);
 }
 
+void pad::TapStart(bool on) {
+  g_tap_start.store(on, std::memory_order_relaxed);
+}
+
 void pad::InPlay() {
   g_in_play.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
 }
@@ -86,6 +91,12 @@ void pad::Apply(uint8_t* state, int tilt, uint16_t keep_buttons, bool keep_left,
   Test(state);
 #endif
   AddTouch(state);
+  if (g_tap_start.load(std::memory_order_relaxed)) {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    if (now % std::chrono::milliseconds(500) < std::chrono::milliseconds(150)) {
+      Set(state + 4, Get(state + 4) | 0x10);
+    }
+  }
   constexpr int kUp = 1, kDown = 2, kLeft = 4, kRight = 8, kTrigger = 30, kStick = 9000;
   const int buttons = Get(state + 4);
   if ((buttons & 15) == 0 || (buttons & keep_buttons) != 0 || (keep_left && state[6] > kTrigger) ||

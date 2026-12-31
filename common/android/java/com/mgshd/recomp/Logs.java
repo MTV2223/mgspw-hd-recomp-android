@@ -46,6 +46,9 @@ final class Logs {
       about.append("app: ").append(version(context)).append('\n');
       addExits(context, zip, about);
       add(zip, "about.txt", about.toString().getBytes(StandardCharsets.UTF_8));
+      if (TitleArt.log(context).isFile()) {
+        add(zip, "title-art.log", Files.readAllBytes(TitleArt.log(context).toPath()));
+      }
       File build = BuildService.log(context);
       if (build.isFile()) {
         add(zip, "build.log", Files.readAllBytes(build.toPath()));

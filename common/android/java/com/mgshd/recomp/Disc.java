@@ -75,6 +75,34 @@ final class Disc {
     return folder;
   }
 
+  /** Finds a file without reading it, or returns null. */
+  Entry locate(String path) throws IOException {
+    Entry found = null;
+    long sector = rootSector, size = rootSize;
+    for (String name : path.split("/")) {
+      found = null;
+      for (Entry entry : entries(sector, size)) {
+        if (entry.name.equalsIgnoreCase(name)) {
+          found = entry;
+        }
+      }
+      if (found == null) {
+        return null;
+      }
+      sector = found.sector;
+      size = found.size;
+    }
+    return found;
+  }
+
+  /** Reads a part of a file. */
+  byte[] part(Entry file, long from, int size) throws IOException {
+    if (from < 0 || size < 0 || from + size > file.size) {
+      throw new IOException("The disc image is damaged.");
+    }
+    return read(base + file.sector * SECTOR + from, checked(size)).array();
+  }
+
   private static int checked(long size) throws IOException {
     if (size > MAX_FILE) {
       throw new IOException("The disc image is damaged.");

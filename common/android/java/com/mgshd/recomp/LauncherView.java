@@ -32,13 +32,16 @@ public final class LauncherView extends FrameLayout {
 
   private final LinearLayout actions;
   final TextView play, version;
-  private final TextView note;
+  private final TextView note, title, subtitle;
+  private final View background;
+  private ArtView art;
   private ClipDrawable progress;
   private boolean progressShown;
 
   /** @param background The moving picture behind the title. */
   public LauncherView(Context context, String game, View background) {
     super(context);
+    this.background = background;
     setBackground(new GradientDrawable(
         GradientDrawable.Orientation.TL_BR, new int[] {Look.GLOW, Look.HULL, Look.ABYSS}));
 
@@ -58,11 +61,11 @@ public final class LauncherView extends FrameLayout {
     half.rightMargin = Look.dp(getContext(), 14);
     columns.addView(left, half);
 
-    TextView title = Look.text(getContext(), game, 76, Look.FOAM, 900);
+    title = Look.text(getContext(), game, 76, Look.FOAM, 900);
     title.setIncludeFontPadding(false);
     title.setLetterSpacing(-0.03f);
     name.addView(title);
-    TextView subtitle = Look.text(getContext(), "HD Recomp", 24, Look.SIGNAL, 500);
+    subtitle = Look.text(getContext(), "HD Recomp", 24, Look.SIGNAL, 500);
     subtitle.setIncludeFontPadding(false);
     name.addView(subtitle);
     version = Look.text(getContext(), "", 13, Look.MIST, 400);
@@ -92,6 +95,20 @@ public final class LauncherView extends FrameLayout {
     note.setPadding(Look.dp(getContext(), 18), 0, Look.dp(getContext(), 18), Look.dp(getContext(), 10));
     note.setVisibility(GONE);
     actions.addView(note);
+  }
+
+  /** Shows the game's own picture instead of the drawn background, or that again if null. */
+  void setPicture(android.graphics.Bitmap picture, Art place) {
+    if (art != null) {
+      removeView(art);
+      art = null;
+    }
+    background.setVisibility(picture == null ? VISIBLE : INVISIBLE);
+    title.setVisibility(picture != null && place.named ? GONE : VISIBLE);
+    if (picture != null) {
+      art = new ArtView(getContext(), picture, place, Look.dp(getContext(), 372 + 28 + 14));
+      addView(art, 0, new LayoutParams(-1, -1));
+    }
   }
 
   /** Sets the main button, a line under it or null, and how much of the button is filled. */

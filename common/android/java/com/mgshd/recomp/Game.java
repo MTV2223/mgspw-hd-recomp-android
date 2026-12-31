@@ -64,6 +64,10 @@ final class Game {
   final boolean frameLimit;
   /** Whether the renderer can leave out every second frame, for games that count frames. */
   final boolean halfRate;
+  /** Whether its Xbox LIVE modes work with other devices in the local network. */
+  final boolean online;
+  /** Where a file says which server the rooms are on, and which one it was for this version. */
+  final String serverList, server;
   /** The resolutions to choose from, the default at defaultPicture. Empty if there is no choice. */
   final List<Picture> pictures = new ArrayList<>();
   final int defaultPicture;
@@ -77,6 +81,8 @@ final class Game {
   /** What each version changed, the newest first. */
   final List<Release> releases = new ArrayList<>();
   final GameBuilder.Recipe recipe;
+  /** Where the game's own picture is, or null. */
+  final Art art;
   /** Changes with everything that the compiled parts of the game depend on. Empty in own builds. */
   String parts = "";
 
@@ -87,6 +93,9 @@ final class Game {
     stealthPad = json.optBoolean("stealth_pad");
     frameLimit = json.optBoolean("frame_limit");
     halfRate = json.optBoolean("half_rate");
+    online = json.optBoolean("online");
+    serverList = json.optString("server_list");
+    server = json.optString("server");
     JSONArray sizes = json.optJSONArray("pictures");
     for (int i = 0; sizes != null && i < sizes.length(); ++i) {
       pictures.add(new Picture(sizes.getJSONObject(i)));
@@ -115,6 +124,7 @@ final class Game {
           program.getString("name"), program.getString("file"), program.getString("sha256"));
     }
     recipe = new GameBuilder.Recipe(id, title, json.getString("disc"), parts);
+    art = json.has("art") ? new Art(json.getJSONObject("art")) : null;
     JSONArray colors = json.optJSONArray("colors");
     if (colors != null) {
       Look.setColors(color(colors, 0), color(colors, 1), color(colors, 2), color(colors, 3),

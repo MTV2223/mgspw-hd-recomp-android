@@ -8,6 +8,9 @@ namespace pad {
 /** Called when the game reads the gamepad for the player. Tells play from menus. */
 void InPlay();
 
+/** Taps Start again and again while on, as a player does who does not want to see the logos. */
+void TapStart(bool on);
+
 /**
  * What the touch controls hold, from any thread: buttons in the low 16 bits, then the left and the
  * right trigger. A stick has x in the low 16 bits and y above.

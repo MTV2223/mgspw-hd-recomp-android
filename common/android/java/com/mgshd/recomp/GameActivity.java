@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.hardware.input.InputManager;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,6 +32,8 @@ import java.util.List;
 
 /** Runs the game with the launcher's choices. */
 public class GameActivity extends ReXActivity {
+  private static Object[] locks;
+
   @Override
   protected void onCreate(Bundle state) {
     Game.of(this);
@@ -42,9 +45,28 @@ public class GameActivity extends ReXActivity {
     try {
       Os.setenv("MGS2_SINGLE_PASS", Options.fastGraphics(this) ? "1" : "0", true);
       Os.setenv("MGS2_COLORS", Look.colors(), true);
-      Os.setenv("MGS2_FPS", Options.fps(this) ? "1" : "0", true);
+      Os.setenv("MGS2_FPS", showFps ? "1" : "0", true);
+      if (Options.skipLogos(this)) {
+        Os.setenv("SKIP_LOGOS", "1", true);
+      }
       if (Options.record(this) > 0) {
         Os.setenv("MGS2_BLACKBOX_DIR", new File(getFilesDir(), "blackbox").getAbsolutePath(), true);
+      }
+      if (Options.online(this)) {
+        Os.setenv("REX_NETPLAY", Options.player(this), true);
+        if (!Options.room(this).isEmpty()) {
+          Os.setenv("REX_NETPLAY_ROOM", Options.room(this), true);
+          Os.setenv("REX_NETPLAY_SERVER", Rooms.server(this), true);
+        }
+        WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        // Android drops the searches of other devices without the first, and saves power without the second.
+        WifiManager.MulticastLock searches = wifi.createMulticastLock("search");
+        searches.setReferenceCounted(false);
+        searches.acquire();
+        WifiManager.WifiLock fast = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "play");
+        fast.setReferenceCounted(false);
+        fast.acquire();
+        locks = new Object[] {searches, fast};  // held as long as the game's process
       }
       Os.setenv("MGS2_PERF", Options.record(this) > 0 ? "1" : "0", true);
     } catch (ErrnoException e) {
@@ -75,6 +97,10 @@ public class GameActivity extends ReXActivity {
     super.onCreate(state);
     fillScreen();
     setPictureHeight();
+    Art art = Game.of(this).art;
+    if (art != null && art.title != null && !Art.file(this).isFile()) {
+      new TitleArt(getApplicationContext(), art).start();
+    }
   }
 
   /** Lets the display enlarge a smaller picture, which costs the game's GPU time nothing. */

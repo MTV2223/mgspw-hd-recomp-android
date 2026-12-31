@@ -21,7 +21,8 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 
 - Tested on one device so far: Retroid Pocket 6 (Snapdragon 8 Gen 2). The shooting range and the first
   mission run at 60 FPS at 1080p. The rest of the game is not tested yet. That is where you come in.
-- Single player only. Online co-op and versus are not supported.
+- **Multiplayer:** Versus Ops works over the internet and on the same Wi-Fi. It is new, and only matches between two
+  players have been tested so far. Nobody has tried co-op missions yet.
 - Needs Android 11 or newer, 64 bit. Android 11 and 12 are new and untested, so please tell us
   how it goes. Snapdragon with an Adreno 6xx or 7xx GPU is recommended, because the app includes the Turnip driver by Mr_Purple_666 for it. Other GPUs are untested.
 - Best with a gamepad, built in or connected. Without one, touch controls show on the screen.
@@ -34,7 +35,7 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 
 ## Install and play
 
-1. Download `MGSPW-HD-Recomp-App-v0.9.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
+1. Download `MGSPW-HD-Recomp-App-v0.14.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
    and install it.
 2. Copy your ISO to the device. Open the app and tap **Choose your disc**.
 3. Tap **Build the game** and wait until it says **Play**. This happens once. It keeps all cores busy for some
@@ -74,6 +75,36 @@ the action on up and crouching on down use the face buttons.
 **Questions of the game:** such as whether to overwrite a save. Tap an answer, or choose it with the D-pad or the left
 stick and press A.
 
+**Multiplayer (Versus Ops):**
+
+1. Press **Play**. The first time, the app asks for your online name. Others see it, so do not use your real one.
+2. In the game, go to Mother Base and choose Versus Ops.
+3. Host a match, or find one with Host Search. A match is there only while somebody hosts it, so host one yourself if the
+   list is empty.
+
+Everyone needs their own disc and the newest version of the app. **Online play** on the start screen has more choices:
+
+| Choice | Who you meet |
+| --- | --- |
+| Public | everybody who chooses Public. This is the start setting. **Public lobby** shows how many are there now |
+| Private, with a room code | only people with your code, up to 8. **Send room code** shares it |
+| Same Wi-Fi | players in your own network, without a server |
+| Off | nobody |
+
+Public and private games go through a small server, so players do not see each other's internet address. It passes the game's
+packets on and does not store names, codes or addresses. You are on it only while you are in Versus Ops and up to two
+minutes after. Its program is `server/relay.py`. There is no way yet to block a player, so use a private room if somebody
+bothers you.
+
+The screen with the list of players runs at 20 FPS. That is how the game was made, the match itself runs at 60.
+
+**Game art:** the picture on the start screen is on your own disc. The app reads it when you choose the disc.
+
+**Home screen icon** puts an icon with that picture on your home screen. The app itself has no pictures of the game. If you
+do not want the first icon there any more, hold it and choose Remove. Do not choose Uninstall, which deletes the game.
+
+**Skip intro logos:** on the start screen, off at first. The game goes straight to the title animation. The save notice and the legal text before it stay.
+
 **Updating:** install the new version over the old one. Your saves and the built game stay, and most updates take
 only seconds.
 
@@ -109,4 +140,4 @@ The compiler in the app is the Clang of [Zig](https://ziglang.org), unchanged.
 
 `mgspw/` has the fixes for this game, `common/` the app and what all the games share, `tools/app/` the scripts that
 pack the app. The SDK is ReXGlue 0.16.0 with the changes in `patches/`: apply them to the v0.16.0 source, the sdl3 one
-in `thirdparty/sdl3`.
+in `thirdparty/sdl3`. The xma one is already in the large one.

@@ -14,10 +14,13 @@ function(recomp_game id)
   set_source_files_properties(generated/${id}/${id}_register.cpp PROPERTIES HEADER_FILE_ONLY ON)
 
   # OBJECT and never STATIC: an archive would silently drop the hooks.
-  add_library(${id}_common OBJECT src/${id}_hooks.cpp ${RECOMP_COMMON}/src/perf.cpp
-              ${RECOMP_COMMON}/src/pause.cpp ${RECOMP_COMMON}/src/blackbox.cpp
-              ${RECOMP_COMMON}/src/gyro.cpp ${RECOMP_COMMON}/src/pad.cpp
-              ${RECOMP_COMMON}/src/threads.cpp ${RECOMP_COMMON}/src/prompts.cpp)
+  if (WIN32)  # only for tests with a second player
+    set(device ${RECOMP_COMMON}/src/windows_stubs.cpp)
+  else ()
+    set(device ${RECOMP_COMMON}/src/perf.cpp ${RECOMP_COMMON}/src/blackbox.cpp ${RECOMP_COMMON}/src/threads.cpp)
+  endif ()
+  add_library(${id}_common OBJECT src/${id}_hooks.cpp ${device} ${RECOMP_COMMON}/src/pause.cpp ${RECOMP_COMMON}/src/frames.cpp
+              ${RECOMP_COMMON}/src/gyro.cpp ${RECOMP_COMMON}/src/pad.cpp ${RECOMP_COMMON}/src/prompts.cpp)
   target_include_directories(${id}_common PRIVATE ${RECOMP_COMMON}/src)
   rexglue_setup_host_library(${id}_common)
   if (MGS2_AUDIO_DUMP)
