@@ -30,7 +30,7 @@ public final class LauncherView extends FrameLayout {
     }
   }
 
-  private final LinearLayout actions;
+  private final LinearLayout actions, live;
   final TextView play, version;
   private final TextView note, title, subtitle;
   private final View background;
@@ -83,6 +83,10 @@ public final class LauncherView extends FrameLayout {
     actions.setGravity(Gravity.CENTER_VERTICAL);
     scroll.addView(actions, new ScrollView.LayoutParams(-1, -2));
 
+    live = new LinearLayout(context);
+    live.setOrientation(LinearLayout.VERTICAL);
+    actions.addView(live, new LinearLayout.LayoutParams(-1, -2));
+
     play = Look.text(getContext(), "Play", 22, Look.ABYSS, 800);
     play.setGravity(Gravity.CENTER_VERTICAL);
     play.setPadding(Look.dp(getContext(), 18), 0, Look.dp(getContext(), 18), 0);
@@ -109,6 +113,34 @@ public final class LauncherView extends FrameLayout {
       art = new ArtView(getContext(), picture, place, Look.dp(getContext(), 372 + 28 + 14));
       addView(art, 0, new LayoutParams(-1, -1));
     }
+  }
+
+  /** Removes all messages. */
+  void clearLive() {
+    live.removeAllViews();
+  }
+
+  /** Adds a message over the main button. */
+  void addLive(String title, String text, Runnable action) {
+    LinearLayout box = new LinearLayout(getContext());
+    box.setOrientation(LinearLayout.VERTICAL);
+    int side = Look.dp(getContext(), 18), edge = Look.dp(getContext(), 10);
+    box.setPadding(side, edge, side, edge);
+    box.setBackground(Look.states(Look.shape(Look.HULL, Look.STEEL, 1), Look.shape(Look.HULL, Look.SIGNAL, 2)));
+    if (!title.isEmpty()) {
+      box.addView(Look.text(getContext(), title, 16, Look.SIGNAL, 700));
+    }
+    if (!text.isEmpty()) {
+      TextView body = Look.text(getContext(), text, 14, Look.FOAM, 400);
+      body.setMaxLines(3);
+      body.setEllipsize(TextUtils.TruncateAt.END);
+      box.addView(body);
+    }
+    Look.clickable(box);
+    box.setOnClickListener(view -> action.run());
+    LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+    size.bottomMargin = edge;
+    live.addView(box, size);
   }
 
   /** Sets the main button, a line under it or null, and how much of the button is filled. */

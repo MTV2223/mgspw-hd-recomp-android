@@ -1,0 +1,34 @@
+# Messages for the start screens of the apps: MGS2, MGS3 and Peace Walker.
+#
+# To add one: write lines like in the messages below. Put an empty line between two messages.
+# An app shows up to three, the ones at the top first. Lines with a # in front are not shown.
+#
+#   Title   the headline
+#   Text    the message. Use more Text lines for more lines
+#   For     which apps show it: MGS2, MGS3, Peace Walker. Leave it out for all of them
+#   From    the first day, year-month-day. Leave it out to start now
+#   Until   the last day. Leave it out to show it until you delete it
+#   Link    a page that starts with https://. Leave it out if there is none
+#
+# New versions show up by themselves, you do not need a message for them.
+
+Title: Peace Walker multiplayer is live!
+Text: Play Versus Ops online with people from all over the world. Co-op missions are open for testing too: try them and tell us how it goes.
+Text:
+Text: Fixed in v0.15: Domestic and Global searches now find the same matches, from every country. Everyone who plays online should update.
+Text:
+Text: Coming next: custom game modes, with daily and weekly events, once enough people play regularly. So host a match and bring your friends!
+Link: https://github.com/MTV2223/mgspw-hd-recomp-android/releases/latest
+
+Title: Ground Zeroes: second release coming soon
+Text: What we are improving over the first version:
+Text: - A new native Vulkan renderer, made for this game's engine
+Text: - Higher frame rates: the first version runs at 30 FPS, our goal is 40
+Text: What we learn here also helps us find out if The Phantom Pain is possible.
+Link: https://github.com/MTV2223/mgsgz-recomp-android
+
+# Title: Match night
+# Text: Friday at 8 PM Eastern. Open Versus Ops and use Host Search.
+# For: Peace Walker
+# From: 2027-01-07
+# Until: 2027-01-08

@@ -132,6 +132,16 @@ final class Game {
     }
   }
 
+  /** The app's own page on GitHub, or empty. */
+  String page() {
+    for (String[] project : PROJECTS) {
+      if (project[0].equals(id)) {
+        return project[2];
+      }
+    }
+    return "";
+  }
+
   private static Set<String> names(JSONArray array) throws Exception {
     Set<String> names = new HashSet<>();
     for (int i = 0; array != null && i < array.length(); ++i) {

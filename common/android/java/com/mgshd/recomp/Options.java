@@ -13,7 +13,7 @@ final class Options {
   static final String DISC = "disc", DRIVER = "driver", FPS = "fps", RECORD = "record_level", FAST = "fast_graphics",
       HALF_RATE = "half_rate", PICTURE = "picture_name",
       SKIP_LOGOS = "skip_logos", ONLINE = "online", PLAYER = "player_name",
-      IN_ROOM = "online_room", IN_PUBLIC = "online_public", ROOM = "room_code", SERVER = "server", ICON_OFFERED = "icon_offered";
+      IN_ROOM = "online_room", IN_PUBLIC = "online_public", MESSAGES = "messages", NEWEST = "newest_version", ROOM = "room_code", SERVER = "server", ICON_OFFERED = "icon_offered";
 
   /** What the game records: 1 is one line a second, 2 adds the GPU work of every frame. */
   static final String[] RECORD_NAMES = {"Off", "Basic", "Detailed, slower"};

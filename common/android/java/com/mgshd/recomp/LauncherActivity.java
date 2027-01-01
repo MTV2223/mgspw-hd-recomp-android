@@ -40,6 +40,8 @@ public class LauncherActivity extends Activity {
   /** The game's own picture if there is one, and when its file was made. */
   private Bitmap art;
   private long artDate;
+  /** What the messages on the screen were made from. */
+  private String live = "";
 
   @Override
   protected void onCreate(Bundle state) {
@@ -217,6 +219,45 @@ public class LauncherActivity extends Activity {
     refresh();
     findArt();
     checkServer();
+    showLive();
+    new Thread(() -> {
+      if (Live.load(this)) {
+        runOnUiThread(() -> {
+          if (!isFinishing() && !isDestroyed()) {
+            showLive();
+          }
+        });
+      }
+    }, "Live").start();
+  }
+
+  /** A newer version and the messages of today. */
+  private void showLive() {
+    String newest = Options.of(this).getString(Options.NEWEST, ""), own = Logs.version(this);
+    String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date());
+    String file = Options.of(this).getString(Options.MESSAGES, "");
+    String shown = newest + "\n" + own + "\n" + today + "\n" + file;
+    if (shown.equals(live)) {
+      return;  // so that the controller's focus stays where it is
+    }
+    live = shown;
+    view.clearLive();
+    if (Live.isNewer(newest, own)) {
+      view.addLive("Version " + newest + " is out", "You have " + own + ". Press here to get it. Install it over"
+          + " this one, your saves stay.", () -> open(Game.of(this).page() + "/releases/latest"));
+    }
+    for (Live.Message message : Live.messages(file, today, Game.of(this).id)) {
+      view.addLive(message.title, message.text, () -> {
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setTitle(message.title.isEmpty() ? "Message" : message.title)
+            .setMessage(message.link.isEmpty() ? message.text : message.text + "\n\n" + message.link)
+            .setNegativeButton("Close", null);
+        if (!message.link.isEmpty()) {
+          dialog.setPositiveButton("Open the link", (d, which) -> open(message.link));
+        }
+        dialog.show();
+      });
+    }
   }
 
   @Override

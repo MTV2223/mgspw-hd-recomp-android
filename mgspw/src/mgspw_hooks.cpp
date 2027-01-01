@@ -1,6 +1,7 @@
 // Host-side fixes for Peace Walker (disc 2, default.xex 0.0.0.9), at the addresses of the functions that it
 // shares with MGS2 and MGS3.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -226,6 +227,30 @@ REX_HOOK_RAW(sub_82F44D00) {
     SkipLogos(base);
     pad::Apply(base + state, 19500, 0x300, true, false);
   }
+}
+
+// The color of a menu's part. The dark frame around the map and the other backgrounds goes through
+// 100%, 91% and 91% in turn, one step in each picture. On a screen near the eyes that looks like a
+// fault, so it stays at 100% here. A part that only fades past these values stays as it is.
+REX_EXTERN(__imp__sub_8264A638);
+REX_EXTERN(__imp__sub_82972D50);
+REX_HOOK_RAW(sub_82972D50) {
+  constexpr u32 kFull = 0x80FFFFFF;
+  static std::array<std::pair<u32, u32>, 256> last{};  // where the color is, and what it was
+  PPCContext find = ctx;
+  find.r5.u64 = 32;
+  __imp__sub_8264A638(find, base);
+  const u32 at = find.r3.u32, color = at != 0 ? REX_LOAD_U32(at) : 0;
+  const auto flickers = [](u32 value) { return value == 0x74FFFFFF || value == 0x75FFFFFF || value == kFull; };
+  bool hold = false;
+  if (at != 0) {
+    auto& seen = last[(at >> 2) % last.size()];
+    hold = color != kFull && flickers(color) && seen.first == at && flickers(seen.second);
+    seen = {at, color};
+  }
+  if (hold) REX_STORE_U32(at, kFull);
+  __imp__sub_82972D50(ctx, base);
+  if (hold) REX_STORE_U32(at, color);
 }
 
 // Gyro aiming: the aim's step for the stick. At its end the game adds an extra turn from the player

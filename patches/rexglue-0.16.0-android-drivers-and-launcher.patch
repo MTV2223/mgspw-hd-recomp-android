@@ -10610,10 +10610,10 @@ index f0bed6d..f4e7fbb 100644
      }
 diff --git a/src/xam/netplay.cpp b/src/xam/netplay.cpp
 new file mode 100644
-index 0000000..465561c
+index 0000000..e4dd5d7
 --- /dev/null
 +++ b/src/xam/netplay.cpp
-@@ -0,0 +1,840 @@
+@@ -0,0 +1,848 @@
 +/**
 + * @file        xam/netplay.cpp
 + *
@@ -10661,6 +10661,13 @@ index 0000000..465561c
 +constexpr u16 kPorts = 6;  // copies on one computer take the next one
 +constexpr u32 kMagic = 0x52584E31;  // "RXN1"
 +constexpr size_t kLargest = 1500;
++
++// Peace Walker, so far the only game with this: whom a host lets in, 0 for everywhere, 1 for the own
++// country, 2 for friends. The own country is a property too. There are not enough players to keep
++// countries apart, so a search for 0 or 1 finds both.
++constexpr u32 kWhoContext = 0x00000001;
++constexpr u32 kCountryProperty = 0x10000003;
++constexpr u32 kFriendsOnly = 2;
 +constexpr size_t kQueue = 512;
 +
 +enum Type : u8 { kData = 1, kSearch = 2, kFound = 3, kPing = 4, kPong = 5, kHello = 6 };
@@ -11405,13 +11412,14 @@ index 0000000..465561c
 +    if (session_id == nullptr) {
 +      const auto no_context = std::ranges::find_if(contexts, [&](const Context& wanted) {
 +        return std::ranges::any_of(listing.contexts, [&](const Context& own) {
++          if (own.id == kWhoContext && own.value < kFriendsOnly && wanted.value < kFriendsOnly) return false;
 +          return own.id == wanted.id && own.value != wanted.value;
 +        });
 +      });
 +      const auto no_property = std::ranges::find_if(properties, [&](const Property& wanted) {
 +        return std::ranges::any_of(listing.properties, [&](const Property& own) {
 +          // the type and the value: the bytes between them are padding
-+          return own.id == wanted.id && std::memcmp(&own.data[8], &wanted.data[8], 4) != 0;
++          return own.id == wanted.id && own.id != kCountryProperty && std::memcmp(&own.data[8], &wanted.data[8], 4) != 0;
 +        });
 +      });
 +      if (no_context != contexts.end() || no_property != properties.end()) {

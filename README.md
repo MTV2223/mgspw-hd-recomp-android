@@ -35,7 +35,7 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 
 ## Install and play
 
-1. Download `MGSPW-HD-Recomp-App-v0.14.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
+1. Download `MGSPW-HD-Recomp-App-v0.15.apk` from the [releases](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)
    and install it.
 2. Copy your ISO to the device. Open the app and tap **Choose your disc**.
 3. Tap **Build the game** and wait until it says **Play**. This happens once. It keeps all cores busy for some
@@ -84,6 +84,8 @@ stick and press A.
 
 Everyone needs their own disc and the newest version of the app. **Online play** on the start screen has more choices:
 
+In the game, Domestic and Global find the same matches from all countries. Friends Only hides a match.
+
 | Choice | Who you meet |
 | --- | --- |
 | Public | everybody who chooses Public. This is the start setting. **Public lobby** shows how many are there now |
@@ -107,6 +109,10 @@ do not want the first icon there any more, hold it and choose Remove. Do not cho
 
 **Updating:** install the new version over the old one. Your saves and the built game stay, and most updates take
 only seconds.
+
+**News:** the start screen shows messages from [live/messages.txt](live/messages.txt) and tells you when a new version is
+out. For that, the app reads this GitHub page when you open it. It sends no data about you, but GitHub sees
+your internet address, as with any page.
 
 ## Report a bug
 

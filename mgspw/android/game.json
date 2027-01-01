@@ -14,6 +14,7 @@
   ],
   "art": {"disc": "METAL GEAR SOLID PEACE WALKER", "icon": [240, 0, 720], "focus": [590, 360, 900]},
   "news": [
+    {"version": "0.15", "changes": ["News on this screen, and a note when a new version is out", "Online: Domestic and Global find the same matches, from all countries", "The backgrounds of the menus do not flicker any more"]},
     {"version": "0.14", "changes": [
       "Multiplayer: Versus Ops on the same Wi-Fi, or over the internet: public matches, or private ones with a room code. See Online play here",
       "Game art on this screen, read from your own disc",

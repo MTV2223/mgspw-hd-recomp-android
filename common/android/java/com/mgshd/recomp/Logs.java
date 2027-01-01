@@ -74,6 +74,16 @@ final class Logs {
     return target;
   }
 
+  /** Different for each build that players get, also if two have the same version. */
+  static String build(Context context) {
+    try {
+      return version(context) + "-"
+          + context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
+    } catch (Exception e) {
+      return version(context);
+    }
+  }
+
   static String version(Context context) {
     try {
       return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;

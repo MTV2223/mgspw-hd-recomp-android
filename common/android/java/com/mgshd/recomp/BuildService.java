@@ -83,7 +83,7 @@ public class BuildService extends Service {
   }
 
   private static File folder(Context context) {
-    return new File(context.getFilesDir(), "game/" + Logs.version(context));
+    return new File(context.getFilesDir(), "game/" + Logs.build(context));
   }
 
   static File log(Context context) {
