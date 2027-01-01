@@ -12,6 +12,10 @@
 #
 # New versions show up by themselves, you do not need a message for them.
 
+Title: Happy New Year!
+Text: Thank you for playing and for all your feedback. See you online in 2027!
+Until: 2027-01-03
+
 Title: Peace Walker multiplayer is live!
 Text: Play Versus Ops online with people from all over the world. Co-op missions are open for testing too: try them and tell us how it goes.
 Text:
