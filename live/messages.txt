@@ -1,11 +1,11 @@
-# Messages for the start screens of the apps: MGS2, MGS3 and Peace Walker.
+# Messages for the start screens of the apps: MGS2, MGS3, Peace Walker and Ground Zeroes.
 #
 # To add one: write lines like in the messages below. Put an empty line between two messages.
 # An app shows up to three, the ones at the top first. Lines with a # in front are not shown.
 #
 #   Title   the headline
 #   Text    the message. Use more Text lines for more lines
-#   For     which apps show it: MGS2, MGS3, Peace Walker. Leave it out for all of them
+#   For     which apps show it: MGS2, MGS3, Peace Walker, Ground Zeroes. Leave it out for all of them
 #   From    the first day, year-month-day. Leave it out to start now
 #   Until   the last day. Leave it out to show it until you delete it
 #   Link    a page that starts with https://. Leave it out if there is none
@@ -20,12 +20,15 @@ Text:
 Text: Coming next: custom game modes, with daily and weekly events, once enough people play regularly. So host a match and bring your friends!
 Link: https://github.com/MTV2223/mgspw-hd-recomp-android/releases/latest
 
-Title: Ground Zeroes: second release coming soon
-Text: What we are improving over the first version:
-Text: - A new native Vulkan renderer, made for this game's engine
-Text: - Higher frame rates: the first version runs at 30 FPS, our goal is 40
-Text: What we learn here also helps us find out if The Phantom Pain is possible.
-Link: https://github.com/MTV2223/mgsgz-recomp-android
+Title: Introducing Fox-Vulkan: Ground Zeroes v0.36
+Text: Ground Zeroes has a new renderer, made for its Fox Engine. It runs at 50 to 60 FPS most of the time on a Retroid Pocket 6, up from 30.
+Text:
+Text: Instead of emulating the Xbox 360's graphics chip, Fox-Vulkan draws the game directly with your device's own.
+Text:
+Text: Updating: build the game once more from your disc. The first start takes a little longer.
+Text:
+Text: Next: The Phantom Pain. What we learn there comes back to Ground Zeroes as updates.
+Link: https://github.com/MTV2223/mgsgz-recomp-android/releases/latest
 
 # Title: Match night
 # Text: Friday at 8 PM Eastern. Open Versus Ops and use Host Search.
