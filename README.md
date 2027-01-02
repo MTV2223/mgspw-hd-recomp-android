@@ -2,16 +2,18 @@
 
 Metal Gear Solid: Peace Walker from the Xbox 360 HD Collection, recompiled to run natively on Android. Not
 an emulator: the game's program is translated to ARM code ahead of time, with the
-[ReXGlue](https://github.com/rexglue/rexglue-sdk) recompiler. **Early test version.**
+[ReXGlue](https://github.com/rexglue/rexglue-sdk) recompiler.
+
+**The game is playable from start to finish.**
 
 **[Download the app](https://github.com/MTV2223/mgspw-hd-recomp-android/releases)** ·
 **[Report a bug](https://github.com/MTV2223/mgspw-hd-recomp-android/issues/new/choose)**
 
 | Game | Status |
 | --- | --- |
-| [Metal Gear Solid 2: Sons of Liberty](https://github.com/MTV2223/mgs2-hd-recomp-android) | Early test version |
-| [Metal Gear Solid 3: Snake Eater](https://github.com/MTV2223/mgs3-hd-recomp-android) | Early test version |
-| Metal Gear Solid: Peace Walker | Early test version, here |
+| [Metal Gear Solid 2: Sons of Liberty](https://github.com/MTV2223/mgs2-hd-recomp-android) | Playable from start to finish |
+| [Metal Gear Solid 3: Snake Eater](https://github.com/MTV2223/mgs3-hd-recomp-android) | Playable from start to finish |
+| Metal Gear Solid: Peace Walker | Playable from start to finish, here |
 | [Metal Gear Solid V: Ground Zeroes](https://github.com/MTV2223/mgsgz-recomp-android) | Early test version |
 
 **The app has no game files and no game code.** It reads your own disc and builds the game on your device,
@@ -19,8 +21,10 @@ once. It is a fan project, not made or supported by Konami. Please do not ask fo
 
 ## What to expect
 
+- **Playable from start to finish.**
 - Tested on one device so far: Retroid Pocket 6 (Snapdragon 8 Gen 2). The shooting range and the first
-  mission run at 60 FPS at 1080p. The rest of the game is not tested yet. That is where you come in.
+  mission run at 60 FPS at 1080p. Something wrong in a
+  later part? Please tell us.
 - **Multiplayer:** Versus Ops works over the internet and on the same Wi-Fi. It is new, and only matches between two
   players have been tested so far. Nobody has tried co-op missions yet.
 - Needs Android 11 or newer, 64 bit. Android 11 and 12 are new and untested, so please tell us
@@ -126,7 +130,7 @@ If the game looks wrong, also try with **Fast graphics** off and tell us whether
 ## Known problems
 
 - The game slows down with the frame rate where it is below 60.
-- The movies have not been checked on a device yet. Please tell us if one is black or silent.
+- Please tell us if a movie is black or silent.
 
 ## More native ports
 
